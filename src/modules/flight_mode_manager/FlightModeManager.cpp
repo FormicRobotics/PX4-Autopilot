@@ -242,12 +242,6 @@ void FlightModeManager::start_flight_task()
 
 		case 3:
 		default:
-			if (_param_mpc_pos_mode.get() != 3) {
-				// PX4_ERR("MPC_POS_MODE %" PRId32 " invalid for altitude mode, resetting", _param_mpc_pos_mode.get());
-				_param_mpc_pos_mode.set(3);
-				_param_mpc_pos_mode.commit();
-			}
-
 			error = switchTask(FlightTaskIndex::ManualAltitudeSmoothVel);
 			break;
 		}
