@@ -120,3 +120,10 @@ px4_add_module(
 foreach(task ${flight_tasks_all})
 	target_link_libraries(modules__flight_mode_manager PUBLIC FlightTask${task})
 endforeach()
+
+px4_add_functional_gtest(SRC FlightModeManagerTest.cpp
+	LINKLIBS modules__flight_mode_manager
+	INCLUDES
+		${CMAKE_CURRENT_SOURCE_DIR}
+		${CMAKE_CURRENT_BINARY_DIR}
+)

@@ -85,8 +85,12 @@ public:
 
 	bool init();
 
-private:
+protected:
+	// protected for testing
 	void Run() override;
+	FlightTaskIndex currentTaskIndex() const { return _current_task.index; }
+
+private:
 	void updateParams() override;
 	void start_flight_task();
 	void handleCommand();

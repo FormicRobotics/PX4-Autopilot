@@ -36,3 +36,9 @@ px4_add_library(FlightTask
 )
 
 target_include_directories(FlightTask PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(BUILD_TESTING)
+	# The flight tasks use these libraries without declaring them. The firmware links everything in one
+	# group, a test binary (FlightModeManagerTest) needs them after the tasks on the link line.
+	target_link_libraries(FlightTask PUBLIC geo events systemlib)
+endif()
