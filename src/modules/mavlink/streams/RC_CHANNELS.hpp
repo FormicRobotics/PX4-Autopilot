@@ -85,7 +85,21 @@ private:
 			msg.chan16_raw = (rc.channel_count > 15) ? rc.values[15] : UINT16_MAX;
 			msg.chan17_raw = (rc.channel_count > 16) ? rc.values[16] : UINT16_MAX;
 			msg.chan18_raw = (rc.channel_count > 17) ? rc.values[17] : UINT16_MAX;
-			msg.rssi = (rc.channel_count > 0) ? rc.rssi : 0;
+
+			// FORMIC: CRSF/ELRS reports the link in input_rc.link_quality (0-100 %, -1 = invalid) and leaves
+			// input_rc.rssi undefined, so prefer link_quality - the same field msp_osd shows (construct_rendor_RSSI).
+			if (rc.channel_count == 0) {
+				msg.rssi = 0;
+
+			} else if (rc.link_quality >= 0) {
+				msg.rssi = (rc.link_quality > 100) ? 100 : rc.link_quality;
+
+			} else if (rc.rssi >= 0 && rc.rssi <= input_rc_s::RSSI_MAX) {
+				msg.rssi = rc.rssi;
+
+			} else {
+				msg.rssi = UINT8_MAX; // invalid/unknown
+			}
 
 			mavlink_msg_rc_channels_send_struct(_mavlink->get_channel(), &msg);
 			return true;
