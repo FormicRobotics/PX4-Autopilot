@@ -82,6 +82,7 @@ private:
 
 	void update_params(int *new_band, int *new_channel, int *new_frequency, int *new_power, int *new_pit_mode);
 	void handle_uorb();
+	int max_power_level() const;
 
 	char _serial_path[20] {};
 	vtx::Protocol *_protocol{nullptr};

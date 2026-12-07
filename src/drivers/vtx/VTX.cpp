@@ -279,7 +279,9 @@ void VTX::update_params(int *new_band, int *new_channel, int *new_frequency, int
 					_param_vtx_pit_mode.commit_no_notification(true);
 
 				} else if (power > 0) {
-					_param_vtx_power.commit_no_notification(power - 1);
+					// clamp here as well, so the parameter is not rewritten with two different values every cycle
+					const int max_power = max_power_level();
+					_param_vtx_power.commit_no_notification((power - 1 > max_power) ? max_power : power - 1);
 					_param_vtx_pit_mode.commit_no_notification(false);
 				}
 			}
@@ -288,9 +290,54 @@ void VTX::update_params(int *new_band, int *new_channel, int *new_frequency, int
 
 	*new_band = _param_vtx_band.get() % 24;
 	*new_channel = _param_vtx_channel.get() & 0xF;
-	*new_power = _param_vtx_power.get() & 0xF;
+
+	// Clamp the power level (from the parameter, AUX map or MSP) to what the VTX table and the device support,
+	// and write the clamped level back so the parameter shows what is really used.
+	const int max_power = max_power_level();
+	int power = _param_vtx_power.get();
+
+	if (power < 0) { power = 0; }
+
+	if (power > max_power) { power = max_power; }
+
+	if (power != _param_vtx_power.get()) {
+		_param_vtx_power.commit_no_notification(power);
+	}
+
+	*new_power = power;
 	*new_frequency = _param_vtx_frequency.get();
 	*new_pit_mode = _param_vtx_pit_mode.get();
+}
+
+int VTX::max_power_level() const
+{
+	// Number of power levels each known device supports, 0 = unknown (limited by the VTX table only).
+	// To add a device: add DEVICE_* to msg/Vtx.msg, the value (DEVICE_* << 8) to VTX_DEVICE in module.yaml
+	// and a row here.
+	static constexpr struct {
+		uint8_t device;
+		uint8_t power_levels;
+	} DEVICES[] {
+		{vtx_s::DEVICE_TBS_UNIFY_PRO32_HV, 4}, // 25 mW, 100 mW, 400 mW, 1 W
+		{vtx_s::DEVICE_IFLIGHT_BLITZ_WHOOP_2W5, 4}, // 25 mW, 400 mW, 1 W, 2.5 W (Tramp)
+	};
+
+	int levels = vtx::Config::POWER_LEVELS;
+
+	// An empty table (not configured) does not limit the level, the protocol then rejects it
+	const int table_levels = vtxtable().power_levels();
+
+	if (table_levels > 0 && table_levels < levels) {
+		levels = table_levels;
+	}
+
+	for (const auto &d : DEVICES) {
+		if (d.device == _device && d.power_levels > 0 && d.power_levels < levels) {
+			levels = d.power_levels;
+		}
+	}
+
+	return levels - 1; // 0-indexed like VTX_POWER
 }
 
 void VTX::handle_uorb()

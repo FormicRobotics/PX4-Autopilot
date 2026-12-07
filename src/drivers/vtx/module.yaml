@@ -135,7 +135,9 @@ parameters:
         description:
           short: VTX device
           long: |
-            Specific VTX model, only used to enable device-specific workarounds.
+            Specific VTX model, used to enable device-specific workarounds and to
+            limit VTX_POWER to the highest power level the device supports.
+            The power level is always limited to the number of levels in the VTX table.
             Leave at Generic unless your VTX is listed.
         type: enum
         # Note: values are due to legacy compatibility; keep in sync with msg/Vtx.msg
@@ -143,5 +145,7 @@ parameters:
           0: Generic
           5120: Peak THOR T67
           10240: Rush MAX SOLO
+          15360: TBS Unify Pro32 HV
+          20480: iFlight BLITZ Whoop 2.5W
         default: 0
         reboot_required: true

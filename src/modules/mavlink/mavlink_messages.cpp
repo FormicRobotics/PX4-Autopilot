@@ -75,7 +75,9 @@
 #include "streams/ESTIMATOR_STATUS.hpp"
 #include "streams/EXTENDED_SYS_STATE.hpp"
 #include "streams/FLIGHT_INFORMATION.hpp"
+#include "streams/FORMIC_ALT.hpp"
 #include "streams/FORMIC_EV_FLAG.hpp"
+#include "streams/FORMIC_VTX.hpp"
 #if defined(MAVLINK_MSG_ID_GLOBAL_POSITION)
 #include "streams/GLOBAL_POSITION.hpp"
 #endif //MAVLINK_MSG_ID_GLOBAL_POSITION
@@ -394,6 +396,12 @@ static const StreamListItem streams_list[] = {
 #if defined(FORMIC_EV_FLAG_HPP)
 	create_stream_list_item<MavlinkStreamFormicEvFlag>(),
 #endif // FORMIC_EV_FLAG_HPP
+#if defined(FORMIC_ALT_HPP)
+	create_stream_list_item<MavlinkStreamFormicAlt>(),
+#endif // FORMIC_ALT_HPP
+#if defined(FORMIC_VTX_HPP)
+	create_stream_list_item<MavlinkStreamFormicVtx>(),
+#endif // FORMIC_VTX_HPP
 #if defined(DEBUG_HPP)
 	create_stream_list_item<MavlinkStreamDebug>(),
 #endif // DEBUG_HPP

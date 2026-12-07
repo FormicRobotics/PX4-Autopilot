@@ -279,15 +279,27 @@ The wire protocol and the device model are configured independently.
 | `0`   | SmartAudio v1, v2, v2.1 |
 | `100` | Tramp                   |
 
-`VTX_DEVICE` selects the specific VTX model and only enables device-specific workarounds. Leave at Generic unless your VTX is listed
+`VTX_DEVICE` selects the specific VTX model and enables device-specific workarounds and limits `VTX_POWER` to the highest power level that device supports (the power level is always limited to the number of levels in the VTX table). Leave at Generic unless your VTX is listed
 
 | Value   | Device        |
 | ------- | ------------- |
 | `0`     | Generic       |
 | `5120`  | Peak THOR T67 |
 | `10240` | Rush MAX SOLO |
+| `15360` | TBS Unify Pro32 HV |
+| `20480` | iFlight BLITZ Whoop 2.5W |
 
-Peak THOR devices speak SmartAudio and the Rush MAX SOLO speaks Tramp, so set `VTX_PROTOCOL` to match the model you select.
+Peak THOR devices speak SmartAudio, the Rush MAX SOLO and the iFlight BLITZ Whoop 2.5W speak Tramp, so set `VTX_PROTOCOL` to match the model you select.
+
+The iFlight BLITZ Whoop 2.5W has four power levels (pit mode is set with `VTX_PIT_MODE`). Tramp takes the power in mW:
+
+```
+vtxtable name "BLITZ Whoop 2.5W"
+vtxtable powervalues 25 400 1000 2500
+vtxtable powerlabels 25 400 1W 2.5W
+vtxtable powerlevels 4
+vtxtable save
+```
 
 ### Known Device Workarounds
 
