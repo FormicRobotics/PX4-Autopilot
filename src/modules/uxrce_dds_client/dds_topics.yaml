@@ -213,6 +213,10 @@ subscriptions:
 - topic: /fmu/in/formic_odom
   type: px4_msgs::msg::FormicVehicleOdometry
 
+# the height above ground from the VIO's ground plane, in the frame and epoch of formic_odom (px4_bridge)
+- topic: /fmu/in/formic_vio_agl
+  type: px4_msgs::msg::FormicVioAgl
+
 - topic: /fmu/in/vehicle_command
   type: px4_msgs::msg::VehicleCommand
 

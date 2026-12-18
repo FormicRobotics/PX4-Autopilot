@@ -69,6 +69,7 @@ void LoggedTopics::add_default_topics()
 	add_topic("failsafe_flags");
 	// formic debuging 
 	add_topic("formic_odom");
+	add_topic("formic_vio_agl");
 	add_topic("formic_pos_req");
 	add_optional_topic("formic_vio_est_status", 50);
 	add_optional_topic("formic_ekf_vel_reset");
