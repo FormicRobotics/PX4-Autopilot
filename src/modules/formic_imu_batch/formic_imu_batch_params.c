@@ -2,7 +2,20 @@
 #include <parameters/param.h>
 
 /**
- * Formic IMU batch: publish by default.
+ * Formic IMU batch: start the module.
+ *
+ * 0: formic_imu_batch is not started at boot. formic_gyro_batch and formic_accel_batch are never
+ * published, and FORMIC_BATCH_DEF and formic_batch_enable have no effect.
+ *
+ * @group Formic IMU Batch
+ * @category Standard
+ * @boolean
+ * @reboot_required true
+ */
+PARAM_DEFINE_INT32(FORMIC_BATCH_EN, 0);
+
+/**
+ * Formic IMU batch: not publish by default.
  *
  * The state of formic_gyro_batch and formic_accel_batch at boot and after every disarm.
  * A formic_batch_enable message (/fmu/in/formic_batch_enable) turns them on or off until the
@@ -13,7 +26,7 @@
  * @value 0 Off
  * @value 1 Publishing
  */
-PARAM_DEFINE_INT32(FORMIC_BATCH_DEF, 1);
+PARAM_DEFINE_INT32(FORMIC_BATCH_DEF, 0);
 
 /**
  * Formic IMU: the IMU the vehicle flies on.

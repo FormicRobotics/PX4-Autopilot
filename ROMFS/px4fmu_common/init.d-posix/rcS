@@ -285,7 +285,11 @@ then
 fi
 
 # Every FIFO sample of the IMU EKF2 flies on, in batches for the Jetson.
-formic_imu_batch start
+# FORMIC_BATCH_EN 0 leaves the module off.
+if param compare -s FORMIC_BATCH_EN 1
+then
+	formic_imu_batch start
+fi
 
 # formic_vio_est carries the VIO as estimator instance 1; EKF2 never sees vision.
 formic_vio_est start
