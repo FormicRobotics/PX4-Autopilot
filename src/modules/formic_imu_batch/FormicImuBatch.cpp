@@ -334,6 +334,8 @@ formic_accel_batch, each sample with its own time. A sensor faster than 1.6 kHz 
 about 1.6 kHz: an 8 kHz ICM42688P by 5, each batch sample the mean of 5 consecutive samples. Each
 batch carries the sensor temperature from the driver's sensor_gyro / sensor_accel.
 
+FORMIC_BATCH_EN 0 keeps the module from starting at boot (reboot required).
+
 FORMIC_IMU_SEL picks the IMU on boards with two (see rc.board_sensors).
 
 Publishes while its gate is on: FORMIC_BATCH_DEF sets the state at boot and after every disarm, and a
