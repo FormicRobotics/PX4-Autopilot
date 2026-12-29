@@ -74,3 +74,42 @@ PARAM_DEFINE_FLOAT(FORMIC_VIO_TAU_V, 0.25f);
  * @decimal 2
  */
 PARAM_DEFINE_FLOAT(FORMIC_VIO_TAU_P, 0.25f);
+
+/**
+ * Formic VIO estimator height above ground from the VIO
+ *
+ * Off: the height above ground of this instance is the copy of EKF2's.
+ * On: this instance fills it from formic_vio_agl, the height above ground level (AGL) of the VIO.
+ * Land mode, the slowdown near the ground and terrain hold then read it while the VIO flies.
+ *
+ * @group Formic VIO Estimator
+ * @boolean
+ */
+PARAM_DEFINE_INT32(FORMIC_AGL_USE, 0);
+
+/**
+ * Formic VIO estimator largest sigma of the ground level
+ *
+ * An AGL message with a larger standard deviation of the ground level is not used.
+ *
+ * @group Formic VIO Estimator
+ * @unit m
+ * @min 0.01
+ * @max 2.0
+ * @decimal 2
+ */
+PARAM_DEFINE_FLOAT(FORMIC_AGL_SIG, 0.3f);
+
+/**
+ * Formic VIO estimator hold time of the ground level
+ *
+ * The ground level is kept for this time after the newest AGL message that was used. After it
+ * the height above ground is not valid.
+ *
+ * @group Formic VIO Estimator
+ * @unit s
+ * @min 0.0
+ * @max 10.0
+ * @decimal 1
+ */
+PARAM_DEFINE_FLOAT(FORMIC_AGL_HOLD, 2.0f);

@@ -62,6 +62,20 @@ float finite_or(float x, float fallback)
 {
 	return PX4_ISFINITE(x) ? x : fallback;
 }
+
+// Returns an AGL message as the sample of the ground height. z_at_pose: z of the output (down, m) at
+// the time of the pose the message belongs to.
+formic_vio_est::GroundSample ground_sample(const formic_vio_agl_s &msg, float z_at_pose)
+{
+	formic_vio_est::GroundSample s;
+	s.epoch = msg.epoch;
+	s.plane_id = msg.plane_id;
+	s.known = (msg.state != formic_vio_agl_s::STATE_UNKNOWN);
+	s.agl = msg.agl;
+	s.sigma = msg.sigma;
+	s.z_at_pose = z_at_pose;
+	return s;
+}
 }
 
 FormicVioEst::FormicVioEst() :
@@ -98,6 +112,7 @@ void FormicVioEst::parameters_update(bool force)
 		_body_from_sensor = formic_frames::body_from_sensor(calibration::GetSensorLevelAdjustment(),
 				    calibration::GetBoardRotationMatrix());
 		_prop.setTimeConstants(_param_formic_vio_tau_a.get(), _param_formic_vio_tau_v.get(), _param_formic_vio_tau_p.get());
+		_ground.setLimits(_param_formic_agl_sig.get(), static_cast<uint64_t>(_param_formic_agl_hold.get() * 1e6f));
 	}
 }
 
@@ -179,6 +194,7 @@ void FormicVioEst::Run()
 		_prop.update(delta);
 
 		updateVio(now);
+		updateGround(now);
 		updateHealth(now);
 		publish(imu, now);
 	}
@@ -431,6 +447,48 @@ void FormicVioEst::recordResets(const OutputState &before, const OutputState &af
 	_vz_reset_counter++;
 	_delta_heading = matrix::wrap_pi(formic_frames::yaw_of(after.q) - formic_frames::yaw_of(before.q));
 	_heading_reset_counter++;
+
+	// The ground level was in the frame before the jump: the next AGL message sets it anew.
+	_ground.dropLevel();
+	_ground.shiftOutput(_delta_z);
+}
+
+void FormicVioEst::updateGround(hrt_abstime now)
+{
+	vehicle_status_s vehicle_status;
+
+	if (_vehicle_status_sub.update(&vehicle_status)) {
+		_armed = (vehicle_status.arming_state == vehicle_status_s::ARMING_STATE_ARMED);
+	}
+
+	formic_vio_agl_s msg;
+
+	// A message is read and thrown away while the step is off or the VIO is dropped (formic_vio_est drop).
+	if (!_formic_vio_agl_sub.update(&msg) || (_param_formic_agl_use.get() == 0) || (now < _drop_until_us.load())) {
+		return;
+	}
+
+	// The message belongs to a pose in the past. The output at that time gives the ground level.
+	const int64_t age_us = static_cast<int64_t>(now) - static_cast<int64_t>(msg.pose_timestamp_sample);
+	bool usable = _prop.initialised() && _segment.active() && (msg.pose_timestamp_sample != 0)
+		      && (age_us <= static_cast<int64_t>(_param_formic_vio_dly.get()) * 1000);
+	OutputState at_pose;
+
+	if (usable) {
+		at_pose = _prop.output();
+
+		// a pose time at or after the newest output takes the newest output
+		if (msg.pose_timestamp_sample < at_pose.time_us) {
+			usable = (_prop.stateAt(msg.pose_timestamp_sample, at_pose) == PropagatorResult::ACCEPTED);
+		}
+	}
+
+	if (usable && _ground.addSample(ground_sample(msg, at_pose.p(2)), _segment.epoch(), now)) {
+		_n_agl_used++;
+
+	} else {
+		_n_agl_dropped++;
+	}
 }
 
 void FormicVioEst::updateHealth(hrt_abstime now)
@@ -510,6 +568,20 @@ void FormicVioEst::publish(const vehicle_imu_s &imu, hrt_abstime now)
 	{
 		vehicle_local_position_s lpos = _ekf_local_position; // height above ground, limits and reference from EKF2
 		lpos.timestamp_sample = out.time_us;
+
+		// Runs also while the step is off, so the arming place is right when it is turned on.
+		const formic_vio_est::GroundHeightOutput ground = _ground.update(now, out.p(2), _armed);
+
+		if (_param_formic_agl_use.get() != 0) {
+			// The height above the ground level of the VIO replaces the copy of EKF2's. The sensor
+			// flags stay empty: the height does not come from a range sensor or optical flow.
+			lpos.dist_bottom = ground.dist_bottom;
+			lpos.dist_bottom_valid = ground.valid && valid; // not without a valid position
+			lpos.dist_bottom_var = ground.variance;
+			lpos.delta_dist_bottom = ground.delta;
+			lpos.dist_bottom_reset_counter = ground.reset_counter;
+			lpos.dist_bottom_sensor_bitfield = vehicle_local_position_s::DIST_BOTTOM_SENSOR_NONE;
+		}
 
 		lpos.xy_valid = valid;
 		lpos.z_valid = valid;
@@ -723,6 +795,9 @@ int FormicVioEst::print_status()
 		 ", invalid %" PRIu32, _n_accepted, _n_rej_status, _n_rej_stamp, _n_rej_old, _n_rej_future, _n_rej_invalid);
 	PX4_INFO("tracking error: attitude %.4f rad, velocity %.3f m/s, position %.3f m", (double)_error.att,
 		 (double)_error.vel, (double)_error.pos);
+	PX4_INFO("height above ground from the VIO %s: level %s, AGL messages used %" PRIu32 ", not used %" PRIu32,
+		 _param_formic_agl_use.get() != 0 ? "on" : "off", _ground.hasLevel() ? "held" : "none", _n_agl_used,
+		 _n_agl_dropped);
 
 	if (_prop.initialised() && _ekf_attitude.timestamp != 0) {
 		PX4_INFO("tilt to EKF2: %.2f deg", (double)math::degrees(tilt_between(_prop.output().q, Quatf(_ekf_attitude.q))));

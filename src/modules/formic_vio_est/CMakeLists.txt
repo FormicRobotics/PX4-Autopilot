@@ -4,6 +4,7 @@ px4_add_module(
 	SRCS
 		FormicVioEst.cpp
 		FormicVioEst.hpp
+		GroundHeight.hpp
 		OutputPropagator.hpp
 		VioSegment.hpp
 	DEPENDS
@@ -12,3 +13,4 @@ px4_add_module(
 )
 
 px4_add_unit_gtest(SRC FormicOutputPropagatorTest.cpp)
+px4_add_unit_gtest(SRC FormicGroundHeightTest.cpp)

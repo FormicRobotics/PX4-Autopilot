@@ -17,13 +17,16 @@
 #include <uORB/topics/estimator_status.h>
 #include <uORB/topics/estimator_status_flags.h>
 #include <uORB/topics/formic_vehicle_odometry.h>
+#include <uORB/topics/formic_vio_agl.h>
 #include <uORB/topics/formic_vio_est_status.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_imu.h>
 #include <uORB/topics/vehicle_local_position.h>
 #include <uORB/topics/vehicle_odometry.h>
+#include <uORB/topics/vehicle_status.h>
 
+#include "GroundHeight.hpp"
 #include "OutputPropagator.hpp"
 #include "VioSegment.hpp"
 
@@ -78,6 +81,10 @@ private:
 
 	void countRejection(formic_vio_est::PropagatorResult r);
 
+	/// Reads a new AGL message of the VIO, if any, and gives it to the ground height. Does nothing
+	/// with it while FORMIC_AGL_USE is off.
+	void updateGround(hrt_abstime now);
+
 	/// The output jumped (new segment): published as resets.
 	void recordResets(const formic_vio_est::OutputState &before, const formic_vio_est::OutputState &after);
 
@@ -99,6 +106,8 @@ private:
 	uORB::Subscription _ekf_status_sub{ORB_ID(estimator_status), 0};
 	uORB::Subscription _ekf_status_flags_sub{ORB_ID(estimator_status_flags), 0};
 	uORB::Subscription _ekf_attitude_sub{ORB_ID(estimator_attitude), 0};
+	uORB::Subscription _formic_vio_agl_sub{ORB_ID(formic_vio_agl)};
+	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)};
 
 	// --- Publications, all instance 1 ---
 	uORB::PublicationMulti<vehicle_attitude_s> _attitude_pub{ORB_ID(estimator_attitude)};
@@ -146,6 +155,12 @@ private:
 	uint32_t _n_rej_future{0};
 	uint32_t _n_rej_invalid{0};
 
+	// --- Height above the ground from the AGL of the VIO (FORMIC_AGL_USE) ---
+	formic_vio_est::GroundHeight _ground{};
+	bool _armed{false};
+	uint32_t _n_agl_used{0};
+	uint32_t _n_agl_dropped{0};   ///< not trusted, or older than FORMIC_VIO_DLY or the IMU history
+
 	// --- Health ---
 	bool _healthy{false};
 	bool _pos_offerable{false};
@@ -181,6 +196,9 @@ private:
 		(ParamFloat<px4::params::FORMIC_VIO_TAU_A>) _param_formic_vio_tau_a,
 		(ParamFloat<px4::params::FORMIC_VIO_TAU_V>) _param_formic_vio_tau_v,
 		(ParamFloat<px4::params::FORMIC_VIO_TAU_P>) _param_formic_vio_tau_p,
+		(ParamInt<px4::params::FORMIC_AGL_USE>) _param_formic_agl_use,     // height above ground from the VIO
+		(ParamFloat<px4::params::FORMIC_AGL_SIG>) _param_formic_agl_sig,   // largest sigma of the ground level, m
+		(ParamFloat<px4::params::FORMIC_AGL_HOLD>) _param_formic_agl_hold, // hold time of the ground level, s
 		(ParamFloat<px4::params::EKF2_IMU_POS_X>) _param_ekf2_imu_pos_x,
 		(ParamFloat<px4::params::EKF2_IMU_POS_Y>) _param_ekf2_imu_pos_y,
 		(ParamFloat<px4::params::EKF2_IMU_POS_Z>) _param_ekf2_imu_pos_z
