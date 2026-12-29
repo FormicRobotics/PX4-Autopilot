@@ -609,15 +609,21 @@ msp_rendor_battery_state_t construct_rendor_BATTERY_FULL_VOLTAGE(const battery_s
 }
 
 
+// Place and icon of the line with the height above the ground. The rangefinder line and the AGL line of the
+// VIO share it, so the driver sends only one of the two.
+static constexpr uint8_t GROUND_HEIGHT_LINE_ROW = 0x0E;
+static constexpr uint8_t GROUND_HEIGHT_LINE_COLUMN = 0x2F;
+static constexpr uint8_t GROUND_HEIGHT_LINE_ICON = 0xB1;
+
 msp_rendor_distance_sensor_t construct_rendor_DISTANCE_SENSOR(const estimator_aid_source1d_s &estimator_aid_src_rng_hgt)
 {
 	msp_rendor_distance_sensor_t distance = {0}; // Initialize all fields to zero
 
 	distance.subCommand = MSP_DP_WRITE_STRING; // 0x03 Write string
-	distance.screenYPosition = 0x0E;
-	distance.screenXPosition = 0x2F;
+	distance.screenYPosition = GROUND_HEIGHT_LINE_ROW;
+	distance.screenXPosition = GROUND_HEIGHT_LINE_COLUMN;
 	distance.iconAttrs = 0x00;
-	distance.iconIndex = 0xB1; // Use altitude icon (similar to distance/height measurement)
+	distance.iconIndex = GROUND_HEIGHT_LINE_ICON; // Use altitude icon (similar to distance/height measurement)
 
 	// Use the observation from the estimator aid source (processed range finder height)
 
@@ -638,6 +644,35 @@ msp_rendor_distance_sensor_t construct_rendor_DISTANCE_SENSOR(const estimator_ai
 		}
 	}
 	return distance;
+}
+
+msp_rendor_distance_sensor_t construct_rendor_FORMIC_AGL(const formic_vio_agl_s &agl, bool fresh)
+{
+	msp_rendor_distance_sensor_t line = {};
+
+	line.subCommand = MSP_DP_WRITE_STRING;
+	line.screenYPosition = GROUND_HEIGHT_LINE_ROW;
+	line.screenXPosition = GROUND_HEIGHT_LINE_COLUMN;
+	line.iconAttrs = 0x00;
+	line.iconIndex = GROUND_HEIGHT_LINE_ICON;
+
+	// The message holds NaN, never 0, while the VIO holds no ground level, and a height above 0 in every other state.
+	const bool known = fresh && (agl.state != formic_vio_agl_s::STATE_UNKNOWN)
+			   && PX4_ISFINITE(agl.agl) && (agl.agl > 0.f);
+
+	if (!known) {
+		snprintf(&line.str[0], sizeof(line.str), "N.A");
+
+	} else if (agl.state == formic_vio_agl_s::STATE_TRACKING) {
+		snprintf(&line.str[0], sizeof(line.str), "%.2f", static_cast<double>(agl.agl));
+
+	} else {
+		// The ground level is held. The mark stands after the number, so the digits keep their place when
+		// the state changes. It is a capital letter, as in the other lines of this driver.
+		snprintf(&line.str[0], sizeof(line.str), "%.2fH", static_cast<double>(agl.agl));
+	}
+
+	return line;
 }
 
 

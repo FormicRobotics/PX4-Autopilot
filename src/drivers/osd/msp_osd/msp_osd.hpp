@@ -60,6 +60,7 @@
 #include <uORB/topics/vehicle_odometry.h> // TODO: switch to vehicle_visual_odometry when available
 #include <uORB/topics/formic_vio_est_status.h>
 #include <uORB/topics/formic_pos_req.h>
+#include <uORB/topics/formic_vio_agl.h>
 #include <uORB/topics/failsafe_flags.h>
 #include <uORB/topics/offboard_control_mode.h>
 #include <lib/formic_frames/position_need.hpp>
@@ -115,6 +116,7 @@ enum SymbolIndex : uint8_t {
 	TOTAL_ACTIVATED_TIME	= 27,
 	BARO_ALTITUDE		= 28,
 	FORMIC_VIO_STATUS	= 29,
+	FORMIC_AGL		= 30,
 };
 
 class MspOsd : public ModuleBase<MspOsd>, public ModuleParams, public px4::ScheduledWorkItem
@@ -189,6 +191,15 @@ private:
 	uORB::Subscription _formic_pos_req_sub{ORB_ID(formic_pos_req)};
 	uORB::Subscription _failsafe_flags_sub{ORB_ID(failsafe_flags)};
 	uORB::Subscription _offboard_control_mode_sub{ORB_ID(offboard_control_mode)};
+	uORB::Subscription _formic_vio_agl_sub{ORB_ID(formic_vio_agl)};
+
+	// Longest time without a new formic_vio_agl message for which the OSD still shows its height.
+	static constexpr hrt_abstime FORMIC_AGL_TIMEOUT{1_s};
+
+	// Newest height above ground level (AGL) from the VIO, and the time it arrived (0: none yet).
+	// The arrival time is taken on this clock, so it does not depend on the clock of the sender.
+	formic_vio_agl_s _formic_vio_agl{};
+	hrt_abstime _formic_vio_agl_last_rx{0};
 
 	// local heartbeat
 	bool _heartbeat{false};

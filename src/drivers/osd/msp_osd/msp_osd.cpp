@@ -456,8 +456,25 @@ void MspOsd::Run()
 		estimator_aid_source1d_s estimator_aid_src_rng_hgt{};
 		_estimator_aid_src_rng_hgt_sub.copy(&estimator_aid_src_rng_hgt);
 
-		if (enabled(SymbolIndex::DISTANCE_SENSOR)) {
+		// The AGL line of the VIO takes the place of this line while it is on.
+		if (enabled(SymbolIndex::DISTANCE_SENSOR) && !enabled(SymbolIndex::FORMIC_AGL)) {
 			const auto msg = msp_osd::construct_rendor_DISTANCE_SENSOR(estimator_aid_src_rng_hgt);
+
+			this->Send(MSP_CMD_DISPLAYPORT, &msg, sizeof(msp_rendor_distance_sensor_t));
+		}
+	}
+
+	// MSP_FORMIC_AGL
+	{
+		// Read the topic also while the line is off, so the arrival time is right when the line is turned on.
+		if (_formic_vio_agl_sub.update(&_formic_vio_agl)) {
+			_formic_vio_agl_last_rx = hrt_absolute_time();
+		}
+
+		if (enabled(SymbolIndex::FORMIC_AGL)) {
+			const bool fresh = (_formic_vio_agl_last_rx != 0)
+					   && (hrt_elapsed_time(&_formic_vio_agl_last_rx) < FORMIC_AGL_TIMEOUT);
+			const auto msg = msp_osd::construct_rendor_FORMIC_AGL(_formic_vio_agl, fresh);
 
 			this->Send(MSP_CMD_DISPLAYPORT, &msg, sizeof(msp_rendor_distance_sensor_t));
 		}

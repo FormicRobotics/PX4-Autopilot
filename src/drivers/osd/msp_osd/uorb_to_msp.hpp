@@ -63,7 +63,8 @@
 #include <uORB/topics/total_arm_time.h>
 #include <uORB/topics/dds_flag.h>
 #include <uORB/topics/formic_vio_est_status.h>
-#include <uORB/topics/formic_pos_req.h>			
+#include <uORB/topics/formic_pos_req.h>
+#include <uORB/topics/formic_vio_agl.h>
 // PX4 events interface
 #include <px4_platform_common/events.h>
 
@@ -158,5 +159,11 @@ msp_rendor_formic_crosshairs_t construct_rendor_FORMIC_CROSSHAIRS(int osd_format
 // in_position: the mode flown needs position (formic_frames::mode_needs_position)
 msp_rendor_formicc_vio_status_t construct_rendor_FORMIC_VIO_STATUS(const formic_vio_est_status_s &vio,
 		bool in_position, const formic_pos_req_s &pos_req);
+
+// Builds the line with the height above ground level (AGL) of the VIO, at the place of the rangefinder line.
+// It shows the height in metres, with an H after it while the VIO holds the ground level without a new plane fit,
+// and N.A when the VIO knows no ground level or the message is old.
+// fresh: a message arrived within the timeout of the caller
+msp_rendor_distance_sensor_t construct_rendor_FORMIC_AGL(const formic_vio_agl_s &agl, bool fresh);
 
 } // namespace msp_osd
