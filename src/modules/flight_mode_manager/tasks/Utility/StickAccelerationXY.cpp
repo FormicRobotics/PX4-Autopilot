@@ -213,6 +213,17 @@ void StickAccelerationXY::lockPosition(const Vector3f &pos, const matrix::Vector
 	// lock position
 	if (!moving && !position_locked) {
 		_position_setpoint = pos.xy();
+		_hold_shift.setZero();
+	}
+
+	// the locked position must not stay beside an obstacle
+	if (!moving && position_locked) {
+		const Vector2f shift = _collision_prevention.getHoldShift(_position_setpoint - pos.xy(), dt);
+
+		if ((_hold_shift + shift).norm() < HOLD_SHIFT_MAX) {
+			_hold_shift += shift;
+			_position_setpoint += shift;
+		}
 	}
 
 	// open position loop

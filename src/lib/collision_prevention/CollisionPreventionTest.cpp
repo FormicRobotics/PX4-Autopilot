@@ -1667,3 +1667,117 @@ TEST_F(CollisionPreventionSpringTest, switchOffIgnoresTheMessage)
 	EXPECT_EQ(runFor(0.5f, FORWARD), without);
 	EXPECT_LT(without(0), 0.f); // the push back of PX4
 }
+
+TEST_F(CollisionPreventionSpringTest, movesAwayFromOneWallOfATunnel)
+{
+	// A tunnel of 0.75 m, the vehicle is 0.115 m beside the middle: both walls are nearer than CP_DIST
+	setParam(px4::params::CP_DIST, 0.5f);
+	_cp.paramsChanged();
+	addWall(90.f, 0.26f);
+	addWall(-90.f, 0.49f);
+	EXPECT_GT(run({0.f, -1.f})(1), -1.f);
+	EXPECT_LT(run({0.f, -1.f})(1), -2.f * CREEP);
+	// Toward the near wall it creeps, and slides a little along it
+	EXPECT_LT(run({0.f, 1.f})(1), 1.5f * CREEP);
+
+	// In the middle there is no better side
+	setFree();
+	addWall(90.f, 0.375f);
+	addWall(-90.f, 0.375f);
+	EXPECT_LT(run({0.f, 1.f})(1), 1.5f * CREEP);
+	EXPECT_GT(run({0.f, -1.f})(1), -1.5f * CREEP);
+}
+
+TEST_F(CollisionPreventionSpringTest, somethingBehindDoesNotBringTheWallNearer)
+{
+	// The stop distance gets smaller in a passage, but never less than FORMIC_CP_SIDE
+	addWall(0.f, 0.3f);
+	addWall(180.f, 0.15f);
+	EXPECT_NEAR(run(FORWARD)(0), CREEP, 1e-3f);
+}
+
+TEST_F(CollisionPreventionSpringTest, slowWhereNoSensorLooks)
+{
+	int32_t go = 1;
+	param_set(param_handle(px4::params::CP_GO_NO_DATA), &go);
+	_cp.paramsChanged();
+	const float BLIND = 0.3f / VEL_MANUAL;
+
+	for (int i = 20; i <= 52; i++) { _ring.distances[i] = UINT16_MAX; } // 100 to 260 deg
+
+	EXPECT_NEAR(run(-FORWARD)(0), -BLIND, 1e-3f);
+	EXPECT_NEAR(runFor(3.f, -FORWARD)(0), -BLIND, 1e-3f);
+	EXPECT_NEAR(run(FORWARD)(0), 1.f, 1e-3f);
+
+	// A post at the edge of the view that the vehicle would touch on its way
+	addPost(-0.05f, 0.3f);
+	EXPECT_LT(run(Vector2f(-0.5f, 0.866f)).norm(), 0.5f * BLIND);
+
+	// Without CP_GO_NO_DATA it does not move there
+	go = 0;
+	param_set(param_handle(px4::params::CP_GO_NO_DATA), &go);
+	_cp.paramsChanged();
+	EXPECT_NEAR(run(-FORWARD).norm(), 0.f, 1e-4f);
+}
+
+TEST_F(CollisionPreventionSpringTest, creepWhereASensorLostItsData)
+{
+	int32_t go = 1;
+	param_set(param_handle(px4::params::CP_GO_NO_DATA), &go);
+	_cp.paramsChanged();
+	EXPECT_NEAR(run({0.f, 1.f})(1), 1.f, 1e-3f);
+
+	for (int i = 14; i <= 22; i++) { _ring.distances[i] = UINT16_MAX; }
+
+	runFor(0.7f, {}); // the last data is used for 0.5 s
+	EXPECT_NEAR(run({0.f, 1.f})(1), CREEP, 1e-3f);
+}
+
+TEST_F(CollisionPreventionSpringTest, theHeldPointMovesAwayFromAWall)
+{
+	const auto hold = [this]() {
+		Vector2f offset;   // held point minus vehicle, the vehicle itself does not move
+
+		for (int i = 0; i < 200; i++) {
+			run({});
+			const Vector2f shift = _cp.getHoldShift(offset, DT);
+			EXPECT_LE(shift.norm(), 0.2f * DT + 1e-5f);
+			offset += shift;
+		}
+
+		return offset;
+	};
+
+	// Nothing near: it stays
+	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
+	addWall(90.f, 0.6f);
+	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
+
+	// 0.29 m beside a wall, as in the flight: until it is FORMIC_CP_HOLD away
+	setFree();
+	addWall(90.f, 0.29f);
+	EXPECT_NEAR(hold()(1), -0.11f, 0.025f);
+	EXPECT_NEAR(hold()(0), 0.f, 0.02f);
+
+	// In a tunnel to the middle
+	addWall(-90.f, 0.46f);
+	EXPECT_NEAR(hold()(1), -0.085f, 0.025f);
+
+	// The shift is in the world frame: with the nose to the east the wall on the right is in the south
+	vehicle_attitude_s attitude{};
+	attitude.timestamp = mocked_time;
+	attitude.q[0] = attitude.q[3] = M_SQRT1_2_F;
+	_attitude_pub.publish(attitude);
+	EXPECT_NEAR(hold()(0), 0.085f, 0.025f);
+	EXPECT_NEAR(hold()(1), 0.f, 0.02f);
+
+	// Switched off
+	setParam(px4::params::FORMIC_CP_HOLD, 0.f);
+	_cp.paramsChanged();
+	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
+	setParam(px4::params::FORMIC_CP_HOLD, 0.4f);
+	const int32_t off = 0;
+	param_set(param_handle(px4::params::FORMIC_CP_SPRING), &off);
+	_cp.paramsChanged();
+	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
+}

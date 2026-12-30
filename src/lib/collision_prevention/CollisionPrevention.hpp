@@ -81,6 +81,15 @@ public:
 	 */
 	void modifySetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
 
+	/**
+	 * How to move the point the vehicle holds while the stick is released, so that it is not beside an obstacle.
+	 * It moves until it is FORMIC_CP_HOLD away, between two obstacles to the middle. Only with FORMIC_CP_SPRING 1.
+	 * @param hold_offset, held point minus the position of the vehicle, world frame
+	 * @param dt, time since the last call
+	 * @return what to add to the held point, zero when it can stay
+	 */
+	matrix::Vector2f getHoldShift(const matrix::Vector2f &hold_offset, const float dt) const;
+
 	static constexpr int BIN_COUNT =
 		sizeof(obstacle_distance_s::distances) / sizeof(obstacle_distance_s::distances[0]); // 72
 	static constexpr int BIN_SIZE = 360 / BIN_COUNT; // cannot be lower than 5 degrees, should divide 360 evenly
@@ -169,9 +178,29 @@ protected:
 	 * The speed the vehicle may have toward an obstacle
 	 * @param distance, distance to the obstacle in meters
 	 * @param speed, current speed toward the obstacle
+	 * @param stop_distance, distance at which only the creep speed is left
 	 * @return speed between FORMIC_CP_CREEP and MPC_VEL_MANUAL
 	 */
-	float _getSpringSpeed(const float distance, const float speed) const;
+	float _getSpringSpeed(const float distance, const float speed, const float stop_distance) const;
+
+	/**
+	 * The speed the vehicle may have in a direction, with what is seen there.
+	 * Where no sensor looks it is FORMIC_CP_BLIND or less.
+	 */
+	float _getDirectionSpeed(const matrix::Vector2f &direction, const matrix::Vector2f &setpoint_vel) const;
+
+	/**
+	 * The stop distance in the direction of a bin. In a passage it is not more than the middle between the obstacle there
+	 * and the one on the opposite side: else the vehicle at one wall could not move away from it, because the other wall
+	 * is always nearer than the stop distance.
+	 * @param wanted, stop distance where there is room, in meters
+	 * @param nearest, it never gets less than this, in meters
+	 */
+	float _getStopDistance(const int bin, const float wanted, const float nearest) const;
+
+	int _getBin(const matrix::Vector2f &direction) const;		/**< bin of a direction in the world frame */
+	matrix::Vector2f _getBinDirection(const int bin) const;		/**< direction of a bin in the world frame */
+	bool _isObstacle(const int bin) const;				/**< something is seen there, not free and not without data */
 
 	/**
 	 * Less stick takes effect at once, more stick only slowly: after the obstacle was gone for FORMIC_CP_FREE, with FORMIC_CP_RISE.
@@ -246,6 +275,10 @@ private:
 	static constexpr uint64_t SIDE_FREE_US{500_ms};		/**< time without the other frame of a door before the side move comes back */
 	static constexpr float STICK_TURN_COS{0.5f};		/**< a turn of the stick by more than 60 deg is a new direction */
 	static constexpr float SIDE_BLEND{0.2f};		/**< room in m over which the side move goes from none to full */
+	static constexpr int OPPOSITE_BINS{2};			/**< the opposite side is this many bins wide to each side */
+	static constexpr float BLIND_CONE_COS{0.5f};		/**< beside a blind direction the obstacles up to 60 deg away can count */
+	static constexpr float HOLD_TOLERANCE{0.02f};		/**< the held point stays when it is this near to the wanted place, in m */
+	static constexpr float HOLD_SHIFT_SPEED{0.2f};		/**< how fast the held point moves in m/s */
 	static constexpr float SIDE_AHEAD{0.3f};		/**< an obstacle this much farther ahead than the closest one still counts, in m */
 
 	hrt_abstime	_last_timeout_warning{0};
@@ -265,7 +298,9 @@ private:
 		(ParamFloat<px4::params::FORMIC_CP_CREEP>) _param_formic_cp_creep, /**< speed at the stop distance and nearer*/
 		(ParamFloat<px4::params::FORMIC_CP_FREE>) _param_formic_cp_free,   /**< time an obstacle must be gone*/
 		(ParamFloat<px4::params::FORMIC_CP_RISE>) _param_formic_cp_rise,   /**< how fast the speed grows after that*/
-		(ParamFloat<px4::params::FORMIC_CP_SIDE>) _param_formic_cp_side    /**< half width the vehicle needs in a door*/
+		(ParamFloat<px4::params::FORMIC_CP_SIDE>) _param_formic_cp_side,   /**< half width the vehicle needs in a door*/
+		(ParamFloat<px4::params::FORMIC_CP_BLIND>) _param_formic_cp_blind, /**< speed where no sensor looks*/
+		(ParamFloat<px4::params::FORMIC_CP_HOLD>) _param_formic_cp_hold    /**< distance of the held point to an obstacle*/
 	)
 
 	/**

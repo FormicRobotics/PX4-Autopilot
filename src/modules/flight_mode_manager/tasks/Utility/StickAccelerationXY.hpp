@@ -92,6 +92,9 @@ private:
 
 	float _velocity_constraint{INFINITY};
 
+	static constexpr float HOLD_SHIFT_MAX{0.5f};	/**< the locked position moves this far at most, in m */
+	matrix::Vector2f _hold_shift{};			/**< how far it moved away from obstacles since it was locked */
+
 	DEFINE_PARAMETERS(
 		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual,
 		(ParamFloat<px4::params::MPC_VEL_MAN_SIDE>) _param_mpc_vel_man_side,

@@ -153,3 +153,32 @@ PARAM_DEFINE_FLOAT(FORMIC_CP_RISE, 1.0f);
  * @group Multicopter Position Control
  */
 PARAM_DEFINE_FLOAT(FORMIC_CP_SIDE, 0.3f);
+
+/**
+ * Speed in a direction where no sensor looks
+ *
+ * At full stick. Obstacles seen beside that direction make it slower when the vehicle would touch them.
+ * With CP_GO_NO_DATA 0 the vehicle does not move there. Used with FORMIC_CP_SPRING 1.
+ *
+ * @min 0
+ * @max 2
+ * @unit m/s
+ * @decimal 2
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_FLOAT(FORMIC_CP_BLIND, 0.3f);
+
+/**
+ * Distance to an obstacle while the stick is released
+ *
+ * When the vehicle holds its position nearer than this, the held point moves away slowly.
+ * Between two obstacles it moves to the middle. Measured from the centre of the vehicle.
+ * 0: the held point stays where it is. Used with FORMIC_CP_SPRING 1.
+ *
+ * @min 0
+ * @max 2
+ * @unit m
+ * @decimal 2
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_FLOAT(FORMIC_CP_HOLD, 0.4f);

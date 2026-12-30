@@ -377,6 +377,10 @@ CollisionPrevention::_checkSetpointDirectionFeasability()
 {
 	bool setpoint_feasible = true;
 
+	if (_param_formic_cp_spring.get() && _param_cp_go_no_data.get()) {
+		return true; // the spring flies slowly where there is no data, see _getDirectionSpeed
+	}
+
 	for (int i = 0; i < BIN_COUNT; i++) {
 		// check if our setpoint is either pointing in a direction where data exists, or if not, wether we are allowed to go where there is no data
 		if ((_obstacle_map_body_frame.distances[i] == UINT16_MAX && i == _setpoint_index) && (!_param_cp_go_no_data.get()
@@ -513,18 +517,17 @@ CollisionPrevention::_constrainAccelerationSetpoint(const float &setpoint_length
 
 	if (_param_formic_cp_spring.get()) {
 		// part of the stick that ends in the speed the spring allows in this direction
-		auto spring_scale = [&](const Vector2f & direction, const float distance) {
-			const float speed = math::max(0.f, setpoint_vel.dot(direction.unit_or_zero()));
-			return _getSpringSpeed(distance, speed) / math::max(_param_mpc_vel_manual.get(), 0.01f);
+		auto spring_scale = [&](const Vector2f & direction) {
+			return _getDirectionSpeed(direction, setpoint_vel) / math::max(_param_mpc_vel_manual.get(), 0.01f);
 		};
 
 		if (_closest_dist_dir.dot(_setpoint_dir) > 0) {
-			new_setpoint = tangential_component * spring_scale(tangential_component, _getObstacleDistance(tangential_component))
-				       + normal_component * spring_scale(_closest_dist_dir, _closest_dist);
+			new_setpoint = tangential_component * spring_scale(tangential_component)
+				       + normal_component * spring_scale(_closest_dist_dir);
 
 		} else {
 			// the closest obstacle is beside or behind, but there can be another one ahead
-			new_setpoint = _setpoint_dir * spring_scale(_setpoint_dir, _getObstacleDistance(_setpoint_dir));
+			new_setpoint = _setpoint_dir * spring_scale(_setpoint_dir);
 		}
 
 		return new_setpoint * setpoint_length;
@@ -598,7 +601,8 @@ void CollisionPrevention::_getVelocityCompensationAcceleration(const float vehic
 			if (spring) {
 				// slow down to the allowed speed, which is never below the creep speed: no push back
 				const float data_age_distance = delay_distance - curr_vel_parallel * _param_cp_delay.get();
-				const float allowed_speed = _getSpringSpeed(distance - data_age_distance, curr_vel_parallel);
+				const float allowed_speed = _getSpringSpeed(distance - data_age_distance, curr_vel_parallel,
+							    _getStopDistance(i, _min_dist_to_keep, _param_formic_cp_side.get()));
 				curr_acc_vel_constraint = _param_mpc_xy_vel_p_acc.get() * math::min(allowed_speed - curr_vel_parallel, 0.f);
 
 			} else if (stop_distance >= 0.f) {
@@ -655,9 +659,107 @@ float CollisionPrevention::_getDistanceToKeep(const hrt_abstime now)
 	return _distance_to_keep;
 }
 
-float CollisionPrevention::_getSpringSpeed(const float distance, const float speed) const
+int CollisionPrevention::_getBin(const Vector2f &direction) const
 {
-	const float room = math::max(distance - _min_dist_to_keep - speed * _param_cp_delay.get(), 0.f);
+	const float angle_body_frame = atan2f(direction(1), direction(0)) - _vehicle_yaw;
+	const float angle_with_offset_deg = ObstacleMath::wrap_360(math::degrees(angle_body_frame) -
+					    _obstacle_map_body_frame.angle_offset);
+	return ObstacleMath::wrap_bin(ObstacleMath::get_bin_at_angle(BIN_SIZE, angle_with_offset_deg), BIN_COUNT);
+}
+
+Vector2f CollisionPrevention::_getBinDirection(const int bin) const
+{
+	const float angle = _vehicle_yaw + math::radians((float)bin * BIN_SIZE + _obstacle_map_body_frame.angle_offset);
+	return {cosf(angle), sinf(angle)};
+}
+
+bool CollisionPrevention::_isObstacle(const int bin) const
+{
+	return _obstacle_map_body_frame.distances[bin] < _data_maxranges[bin];
+}
+
+float CollisionPrevention::_getStopDistance(const int bin, const float wanted, const float nearest) const
+{
+	float behind = INFINITY;
+
+	for (int i = -OPPOSITE_BINS; i <= OPPOSITE_BINS; i++) {
+		const int opposite = ObstacleMath::wrap_bin(bin + BIN_COUNT / 2 + i, BIN_COUNT);
+
+		if (_isObstacle(opposite)) {
+			behind = math::min(behind, _obstacle_map_body_frame.distances[opposite] * 0.01f);
+		}
+	}
+
+	const float middle = 0.5f * (_obstacle_map_body_frame.distances[bin] * 0.01f + behind);
+
+	return math::constrain(middle, math::min(nearest, wanted), wanted);
+}
+
+float CollisionPrevention::_getDirectionSpeed(const Vector2f &direction, const Vector2f &setpoint_vel) const
+{
+	if (direction.norm() < FLT_EPSILON) {
+		return 0.f;
+	}
+
+	const Vector2f dir = direction.unit();
+	const float speed = math::max(0.f, setpoint_vel.dot(dir));
+	const int bin = _getBin(dir);
+
+	if (_obstacle_map_body_frame.distances[bin] < UINT16_MAX) {
+		return _getSpringSpeed(_obstacle_map_body_frame.distances[bin] * 0.01f, speed,
+				       _getStopDistance(bin, _min_dist_to_keep, _param_formic_cp_side.get()));
+	}
+
+	// Nobody looks there: slow, and what is seen beside counts when the vehicle would touch it on its way.
+	// A sensor that looks there but lost its data can be right in front of something: only the creep speed.
+	const float blind_speed = _data_fov[bin] ? 0.f : _param_formic_cp_blind.get();
+	float allowed_speed = math::min(math::max(blind_speed, _param_formic_cp_creep.get()), _param_mpc_vel_manual.get());
+
+	for (int i = 0; i < BIN_COUNT; i++) {
+		if (_isObstacle(i)) {
+			const float distance = _obstacle_map_body_frame.distances[i] * 0.01f;
+			const Vector2f bin_direction = _getBinDirection(i);
+
+			if ((bin_direction.dot(dir) > BLIND_CONE_COS) && (distance * fabsf(bin_direction % dir) < _param_formic_cp_side.get())) {
+				allowed_speed = math::min(allowed_speed, _getSpringSpeed(distance, speed,
+							  _getStopDistance(i, _min_dist_to_keep, _param_formic_cp_side.get())));
+			}
+		}
+	}
+
+	return allowed_speed;
+}
+
+Vector2f CollisionPrevention::getHoldShift(const Vector2f &hold_offset, const float dt) const
+{
+	const float wanted = _param_formic_cp_hold.get();
+
+	if (!_param_formic_cp_spring.get() || (_param_cp_dist.get() <= 0.f) || (wanted <= 0.f) || !_obstacle_data_present) {
+		return {};
+	}
+
+	float missing = HOLD_TOLERANCE;
+	Vector2f away{};
+
+	for (int i = 0; i < BIN_COUNT; i++) {
+		if (_isObstacle(i)) {
+			const Vector2f bin_direction = _getBinDirection(i);
+			const float hold_distance = _obstacle_map_body_frame.distances[i] * 0.01f - hold_offset.dot(bin_direction);
+			const float bin_missing = _getStopDistance(i, wanted, 0.f) - hold_distance;
+
+			if (bin_missing > missing) {
+				missing = bin_missing;
+				away = -bin_direction;
+			}
+		}
+	}
+
+	return away * math::min(missing, HOLD_SHIFT_SPEED * dt);
+}
+
+float CollisionPrevention::_getSpringSpeed(const float distance, const float speed, const float stop_distance) const
+{
+	const float room = math::max(distance - stop_distance - speed * _param_cp_delay.get(), 0.f);
 	const float max_speed = math::trajectory::computeMaxSpeedFromDistance(_param_mpc_jerk_max.get(),
 				_param_mpc_acc_hor.get(), room, 0.f);
 
