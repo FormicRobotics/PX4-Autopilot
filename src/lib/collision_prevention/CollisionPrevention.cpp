@@ -186,15 +186,10 @@ void CollisionPrevention::_calculateConstrainedSetpoint(Vector2f &setpoint_accel
 	const hrt_abstime now = getTime();
 	const bool spring = _param_formic_cp_spring.get();
 
-	if (spring) {
-		_updateSpringTime(now);
-	}
-
 	_min_dist_to_keep = math::max(_obstacle_map_body_frame.min_distance / 100.0f,
 				      spring ? _getDistanceToKeep(now) : _param_cp_dist.get());
 
 	const bool is_stick_deflected = setpoint_length > 0.001f;
-	const Vector2f stick_dir = setpoint_accel.unit_or_zero();
 
 	if (_obstacle_data_present && is_stick_deflected) {
 
@@ -212,24 +207,15 @@ void CollisionPrevention::_calculateConstrainedSetpoint(Vector2f &setpoint_accel
 			constr_accel_setpoint = _constrainAccelerationSetpoint(setpoint_length, setpoint_vel);
 		}
 
-		if (spring) {
-			constr_accel_setpoint = _limitRelease(constr_accel_setpoint, stick_dir, setpoint_length, now);
-		}
-
 		setpoint_accel = constr_accel_setpoint + vel_comp_accel * vel_comp_accel_dir;
 
 		if (spring) {
-			setpoint_accel = _limitSidewaysToRoom(setpoint_accel, setpoint_vel, now);
+			setpoint_accel = _limitSidewaysToRoom(setpoint_accel, setpoint_vel);
 		}
 
 	} else if (!_obstacle_data_present) {
 		// allow no movement
 		setpoint_accel.setZero();
-
-		if (spring && is_stick_deflected) {
-			// when the data is back the speed grows slowly, as after an obstacle
-			_limitRelease(setpoint_accel, stick_dir, setpoint_length, now);
-		}
 
 		// if distance data is stale, switch to Loiter
 		if (getElapsedTime(&_last_timeout_warning) > 1_s && getElapsedTime(&_time_activated) > 1_s) {
@@ -378,7 +364,7 @@ CollisionPrevention::_checkSetpointDirectionFeasability()
 	bool setpoint_feasible = true;
 
 	if (_param_formic_cp_spring.get() && _param_cp_go_no_data.get()) {
-		return true; // the spring flies slowly where there is no data, see _getDirectionSpeed
+		return true; // the spring decides this in _getDirectionSpeed
 	}
 
 	for (int i = 0; i < BIN_COUNT; i++) {
@@ -600,9 +586,8 @@ void CollisionPrevention::_getVelocityCompensationAcceleration(const float vehic
 
 			if (spring) {
 				// slow down to the allowed speed, which is never below the creep speed: no push back
-				const float data_age_distance = delay_distance - curr_vel_parallel * _param_cp_delay.get();
-				const float allowed_speed = _getSpringSpeed(distance - data_age_distance, curr_vel_parallel,
-							    _getStopDistance(i, _min_dist_to_keep, _param_formic_cp_side.get()));
+				const float moved = delay_distance - curr_vel_parallel * _param_cp_delay.get();
+				const float allowed_speed = _getBinSpeed(i, curr_vel_parallel, moved);
 				curr_acc_vel_constraint = _param_mpc_xy_vel_p_acc.get() * math::min(allowed_speed - curr_vel_parallel, 0.f);
 
 			} else if (stop_distance >= 0.f) {
@@ -622,19 +607,6 @@ void CollisionPrevention::_getVelocityCompensationAcceleration(const float vehic
 	}
 }
 
-void CollisionPrevention::_updateSpringTime(const hrt_abstime now)
-{
-	const bool pause = (_spring_time == 0) || (now > _spring_time + SPRING_PAUSE_US);
-	_spring_dt = pause ? 0.f : (now - _spring_time) * 1e-6f;
-	_spring_time = now;
-
-	if (pause) {
-		_distance_to_keep = NAN;
-		_release_part = 1.f;
-		_side_part = 1.f;
-	}
-}
-
 float CollisionPrevention::_getDistanceToKeep(const hrt_abstime now)
 {
 	formic_cp_dist_s message;
@@ -648,13 +620,15 @@ float CollisionPrevention::_getDistanceToKeep(const hrt_abstime now)
 	const bool message_counts = PX4_ISFINITE(_cp_dist_message) && (now < _cp_dist_message_time + CP_DIST_TIMEOUT_US);
 	const float wanted = message_counts ? _cp_dist_message : _param_cp_dist.get();
 
-	if (PX4_ISFINITE(_distance_to_keep)) {
-		const float step = CP_DIST_SLEW_RATE * _spring_dt;
+	if (PX4_ISFINITE(_distance_to_keep) && (now < _distance_to_keep_time + CP_DIST_PAUSE_US)) {
+		const float step = CP_DIST_SLEW_RATE * (now - _distance_to_keep_time) * 1e-6f;
 		_distance_to_keep = math::constrain(wanted, _distance_to_keep - step, _distance_to_keep + step);
 
 	} else {
 		_distance_to_keep = wanted;
 	}
+
+	_distance_to_keep_time = now;
 
 	return _distance_to_keep;
 }
@@ -678,7 +652,7 @@ bool CollisionPrevention::_isObstacle(const int bin) const
 	return _obstacle_map_body_frame.distances[bin] < _data_maxranges[bin];
 }
 
-float CollisionPrevention::_getStopDistance(const int bin, const float wanted, const float nearest) const
+float CollisionPrevention::_getStopDistance(const int bin, const float nearest) const
 {
 	float behind = INFINITY;
 
@@ -692,7 +666,17 @@ float CollisionPrevention::_getStopDistance(const int bin, const float wanted, c
 
 	const float middle = 0.5f * (_obstacle_map_body_frame.distances[bin] * 0.01f + behind);
 
-	return math::constrain(middle, math::min(nearest, wanted), wanted);
+	return math::constrain(middle, math::min(nearest, _min_dist_to_keep), _min_dist_to_keep);
+}
+
+float CollisionPrevention::_getBinSpeed(const int bin, const float speed, const float moved) const
+{
+	const float distance = _obstacle_map_body_frame.distances[bin] * 0.01f - moved;
+	const float room = math::max(distance - _getStopDistance(bin, HALF_WIDTH) - speed * _param_cp_delay.get(), 0.f);
+	const float max_speed = math::trajectory::computeMaxSpeedFromDistance(_param_mpc_jerk_max.get(),
+				_param_mpc_acc_hor.get(), room, 0.f);
+
+	return math::min(math::max(max_speed, CREEP_SPEED), _param_mpc_vel_manual.get());
 }
 
 float CollisionPrevention::_getDirectionSpeed(const Vector2f &direction, const Vector2f &setpoint_vel) const
@@ -706,23 +690,23 @@ float CollisionPrevention::_getDirectionSpeed(const Vector2f &direction, const V
 	const int bin = _getBin(dir);
 
 	if (_obstacle_map_body_frame.distances[bin] < UINT16_MAX) {
-		return _getSpringSpeed(_obstacle_map_body_frame.distances[bin] * 0.01f, speed,
-				       _getStopDistance(bin, _min_dist_to_keep, _param_formic_cp_side.get()));
+		return _getBinSpeed(bin, speed, 0.f);
 	}
 
-	// Nobody looks there: slow, and what is seen beside counts when the vehicle would touch it on its way.
-	// A sensor that looks there but lost its data can be right in front of something: only the creep speed.
-	const float blind_speed = _data_fov[bin] ? 0.f : _param_formic_cp_blind.get();
-	float allowed_speed = math::min(math::max(blind_speed, _param_formic_cp_creep.get()), _param_mpc_vel_manual.get());
+	if (_data_fov[bin]) {
+		return CREEP_SPEED; // a sensor looks there but lost its data: it can be right in front of something
+	}
+
+	// No sensor looks there: what is seen beside counts when the vehicle would touch it on its way
+	float allowed_speed = _param_mpc_vel_manual.get();
 
 	for (int i = 0; i < BIN_COUNT; i++) {
 		if (_isObstacle(i)) {
-			const float distance = _obstacle_map_body_frame.distances[i] * 0.01f;
 			const Vector2f bin_direction = _getBinDirection(i);
+			const float beside = _obstacle_map_body_frame.distances[i] * 0.01f * fabsf(bin_direction % dir);
 
-			if ((bin_direction.dot(dir) > BLIND_CONE_COS) && (distance * fabsf(bin_direction % dir) < _param_formic_cp_side.get())) {
-				allowed_speed = math::min(allowed_speed, _getSpringSpeed(distance, speed,
-							  _getStopDistance(i, _min_dist_to_keep, _param_formic_cp_side.get())));
+			if ((bin_direction.dot(dir) > BLIND_CONE_COS) && (beside < HALF_WIDTH)) {
+				allowed_speed = math::min(allowed_speed, _getBinSpeed(i, speed, 0.f));
 			}
 		}
 	}
@@ -732,9 +716,7 @@ float CollisionPrevention::_getDirectionSpeed(const Vector2f &direction, const V
 
 Vector2f CollisionPrevention::getHoldShift(const Vector2f &hold_offset, const float dt) const
 {
-	const float wanted = _param_formic_cp_hold.get();
-
-	if (!_param_formic_cp_spring.get() || (_param_cp_dist.get() <= 0.f) || (wanted <= 0.f) || !_obstacle_data_present) {
+	if (!_param_formic_cp_spring.get() || (_param_cp_dist.get() <= 0.f) || !_obstacle_data_present) {
 		return {};
 	}
 
@@ -745,7 +727,7 @@ Vector2f CollisionPrevention::getHoldShift(const Vector2f &hold_offset, const fl
 		if (_isObstacle(i)) {
 			const Vector2f bin_direction = _getBinDirection(i);
 			const float hold_distance = _obstacle_map_body_frame.distances[i] * 0.01f - hold_offset.dot(bin_direction);
-			const float bin_missing = _getStopDistance(i, wanted, 0.f) - hold_distance;
+			const float bin_missing = _getStopDistance(i, 0.f) - hold_distance;
 
 			if (bin_missing > missing) {
 				missing = bin_missing;
@@ -757,46 +739,7 @@ Vector2f CollisionPrevention::getHoldShift(const Vector2f &hold_offset, const fl
 	return away * math::min(missing, HOLD_SHIFT_SPEED * dt);
 }
 
-float CollisionPrevention::_getSpringSpeed(const float distance, const float speed, const float stop_distance) const
-{
-	const float room = math::max(distance - stop_distance - speed * _param_cp_delay.get(), 0.f);
-	const float max_speed = math::trajectory::computeMaxSpeedFromDistance(_param_mpc_jerk_max.get(),
-				_param_mpc_acc_hor.get(), room, 0.f);
-
-	return math::min(math::max(max_speed, _param_formic_cp_creep.get()), _param_mpc_vel_manual.get());
-}
-
-Vector2f CollisionPrevention::_limitRelease(const Vector2f &setpoint, const Vector2f &stick_dir,
-		const float setpoint_length, const hrt_abstime now)
-{
-	const float max_speed = math::max(_param_mpc_vel_manual.get(), 0.01f);
-	const hrt_abstime free_time = static_cast<hrt_abstime>(_param_formic_cp_free.get() * 1e6f);
-	const float part = math::constrain(setpoint.dot(_setpoint_dir) / setpoint_length, 0.f, 1.f);
-
-	// the pilot points the stick somewhere else: nothing holds the vehicle
-	if (stick_dir.dot(_release_dir) < STICK_TURN_COS) {
-		_release_part = 1.f;
-		_side_part = 1.f;
-	}
-
-	// the time runs on while the stick is released
-	const float rise_time = (now > _release_time + free_time) ? (now - _release_time - free_time) * 1e-6f : 0.f;
-	const float held_part = _release_part + _param_formic_cp_rise.get() / max_speed * rise_time;
-
-	if (part <= held_part) {
-		_release_part = part;
-		_release_dir = stick_dir;
-		_release_time = now;
-	}
-
-	// also while it waits the vehicle can creep
-	const float allowed_part = math::max(held_part, _param_formic_cp_creep.get() / max_speed);
-
-	return (part > allowed_part) ? Vector2f(setpoint * (allowed_part / part)) : setpoint;
-}
-
-Vector2f CollisionPrevention::_limitSidewaysToRoom(const Vector2f &setpoint, const Vector2f &setpoint_vel,
-		const hrt_abstime now)
+Vector2f CollisionPrevention::_limitSidewaysToRoom(const Vector2f &setpoint, const Vector2f &setpoint_vel) const
 {
 	const Vector2f along = _setpoint_dir * setpoint.dot(_setpoint_dir);
 	const Vector2f side = setpoint - along;
@@ -811,12 +754,11 @@ Vector2f CollisionPrevention::_limitSidewaysToRoom(const Vector2f &setpoint, con
 	float room = INFINITY;
 
 	for (int i = 0; i < BIN_COUNT; i++) {
-		if (_obstacle_map_body_frame.distances[i] >= _data_maxranges[i]) {
-			continue; // free or no data
+		if (!_isObstacle(i)) {
+			continue;
 		}
 
-		const float angle = _vehicle_yaw + math::radians((float)i * BIN_SIZE + _obstacle_map_body_frame.angle_offset);
-		const Vector2f position = Vector2f(cosf(angle), sinf(angle)) * (_obstacle_map_body_frame.distances[i] * 0.01f);
+		const Vector2f position = _getBinDirection(i) * (_obstacle_map_body_frame.distances[i] * 0.01f);
 		const float ahead = position.dot(_setpoint_dir);
 		const float beside = position.dot(side_dir);
 
@@ -829,19 +771,7 @@ Vector2f CollisionPrevention::_limitSidewaysToRoom(const Vector2f &setpoint, con
 		}
 	}
 
-	const float room_part = math::constrain((room - _param_formic_cp_side.get()) / SIDE_BLEND, 0.f, 1.f);
-
-	// less at once, more only after a wait and slowly
-	const float rise_time = (now > _side_time + SIDE_FREE_US) ? (now - _side_time - SIDE_FREE_US) * 1e-6f : 0.f;
-	const float held_part = _side_part + _param_formic_cp_rise.get() / math::max(_param_mpc_vel_manual.get(),
-				0.01f) * rise_time;
-
-	if (room_part <= held_part) {
-		_side_part = room_part;
-		_side_time = now;
-	}
-
-	const float side_part = math::min(room_part, held_part);
+	const float side_part = math::constrain((room - HALF_WIDTH) / SIDE_BLEND, 0.f, 1.f);
 
 	// what stops a side move that the vehicle already makes stays
 	const float side_brake = _param_mpc_xy_vel_p_acc.get() * math::max(0.f, -setpoint_vel.dot(side_dir));

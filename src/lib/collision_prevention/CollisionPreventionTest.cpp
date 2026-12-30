@@ -1488,11 +1488,6 @@ TEST_F(CollisionPreventionSpringTest, creepAtStopDistance)
 
 	// No stick, no movement
 	EXPECT_FLOAT_EQ(run({}).norm(), 0.f);
-
-	// With a creep of 0 it is a stop, still without a push back
-	setParam(px4::params::FORMIC_CP_CREEP, 0.f);
-	_cp.paramsChanged();
-	EXPECT_NEAR(run(FORWARD)(0), 0.f, 1e-4f);
 }
 
 TEST_F(CollisionPreventionSpringTest, slowerWhenNearerAndWhenFaster)
@@ -1528,60 +1523,45 @@ TEST_F(CollisionPreventionSpringTest, awayIsFree)
 	EXPECT_NEAR(run(-FORWARD)(0), -1.f, 1e-4f);
 }
 
-TEST_F(CollisionPreventionSpringTest, returnWaitsThenRises)
+TEST_F(CollisionPreventionSpringTest, fullStickAtOnceWhenTheWayIsFree)
 {
 	addWall(0.f, 0.4f);
-	runFor(1.f, FORWARD, {0.1f, 0.f});
-
-	// A hole of 0.18 s in the data changes nothing
+	EXPECT_NEAR(runFor(1.f, FORWARD, {0.1f, 0.f})(0), CREEP, 1e-3f);
 	setFree();
-	EXPECT_NEAR(runFor(0.18f, FORWARD, {0.1f, 0.f})(0), CREEP, 1e-3f);
-	addWall(0.f, 0.4f);
-	EXPECT_NEAR(run(FORWARD, {0.1f, 0.f})(0), CREEP, 1e-3f);
-
-	// 0.2 s after the wall is gone the speed rises by 1 m/s each second
-	setFree();
-	EXPECT_NEAR(runFor(0.2f, FORWARD, {0.1f, 0.f})(0), CREEP, 1e-3f);
-	EXPECT_NEAR(runFor(0.5f, FORWARD)(0), CREEP + 0.5f / VEL_MANUAL, 0.03f);
-	EXPECT_NEAR(runFor(1.f, FORWARD)(0), 1.f, 1e-3f);
+	EXPECT_NEAR(run(FORWARD, {0.1f, 0.f})(0), 1.f, 1e-3f);
 }
 
-TEST_F(CollisionPreventionSpringTest, returnEndsWithTurnAndRunsOnWhileReleased)
+TEST_F(CollisionPreventionSpringTest, neverFasterThanItCanBrake)
 {
-	addWall(0.f, 0.4f);
-	runFor(1.f, FORWARD, {0.1f, 0.f});
-	setFree();
-	EXPECT_NEAR(run(FORWARD)(0), CREEP, 1e-3f);
+	// Fly at a wall at full stick, the speed follows the stick with the drag of StickAccelerationXY: no hit, no push back
+	for (float start : {1.9f, 1.2f, 0.7f}) {
+		float distance = start;
+		float speed = 0.f;
 
-	// A small turn does not end the wait, a large one does
-	EXPECT_LT(run(Vector2f(cosf(0.2f), sinf(0.2f))).norm(), 0.1f);
-	EXPECT_NEAR(run({0.f, 1.f})(1), 1.f, 1e-4f);
+		for (int i = 0; i < 500; i++) {
+			setFree();
+			addWall(0.f, distance);
+			const float acceleration = 6.f * (run(FORWARD, {speed, 0.f})(0) - speed / VEL_MANUAL);
+			speed = math::max(speed + acceleration * DT, 0.f);
+			distance -= speed * DT;
 
-	setFree();
-	addWall(0.f, 0.4f);
-	runFor(1.f, FORWARD, {0.1f, 0.f});
-	setFree();
-	runFor(0.14f, {});
-	EXPECT_NEAR(run(FORWARD)(0), CREEP, 1e-3f);
+			if (distance > 0.4f) { continue; }
 
-	// The time runs on while the stick is released: 0.2 s wait, then 1 m/s each second
-	addWall(0.f, 0.4f);
-	runFor(1.f, FORWARD, {0.1f, 0.f});
-	setFree();
-	runFor(0.7f, {});
-	EXPECT_NEAR(run(FORWARD)(0), CREEP + 0.5f / VEL_MANUAL, 0.03f);
-	runFor(2.f, {});
-	EXPECT_NEAR(run(FORWARD)(0), 1.f, 1e-4f);
+			EXPECT_LT(speed, 0.2f) << start << " " << distance;
+			break;
+		}
+
+		EXPECT_LE(distance, 0.4f) << start; // it does arrive
+	}
 }
 
-TEST_F(CollisionPreventionSpringTest, noDataIsNoMovementThenSlowReturn)
+TEST_F(CollisionPreventionSpringTest, noDataIsNoMovement)
 {
 	run(FORWARD);
 	_ring_on = false;
 	EXPECT_FLOAT_EQ(runFor(0.7f, FORWARD).norm(), 0.f);
 	_ring_on = true;
-	EXPECT_LT(run(FORWARD)(0), CREEP + 1e-3f);
-	EXPECT_NEAR(runFor(3.f, FORWARD)(0), 1.f, 1e-3f);
+	EXPECT_NEAR(run(FORWARD)(0), 1.f, 1e-3f);
 }
 
 TEST_F(CollisionPreventionSpringTest, noSideMoveBetweenTwoFrames)
@@ -1593,13 +1573,9 @@ TEST_F(CollisionPreventionSpringTest, noSideMoveBetweenTwoFrames)
 	EXPECT_GT(narrow(0), 0.f);
 	EXPECT_NEAR(narrow(1), 0.f, 0.01f);
 
-	// Close to the door the sensors lose the left frame first: still no side move toward it
+	// The right frame alone: it moves away from it
 	setFree();
 	addPost(0.45f, 0.24f);
-	EXPECT_NEAR(runFor(0.4f, FORWARD, {0.1f, 0.f})(1), 0.f, 0.01f);
-
-	// The right frame alone from the start: it moves away from it
-	runFor(3.f, {});
 	EXPECT_LT(run(FORWARD, {0.1f, 0.f})(1), -0.05f);
 }
 
@@ -1609,7 +1585,6 @@ TEST_F(CollisionPreventionSpringTest, slidesAlongOneWall)
 		for (float distance : {0.4f, 0.6f, 0.8f}) {
 			setFree();
 			addWall(angle, distance);
-			runFor(3.f, {}); // the return is over
 			const Vector2f part = run(FORWARD);
 			const Vector2f wall_dir(cosf(math::radians(angle)), sinf(math::radians(angle)));
 			const Vector2f slide_dir(wall_dir(1), -wall_dir(0));
@@ -1622,7 +1597,6 @@ TEST_F(CollisionPreventionSpringTest, slidesAlongOneWall)
 	// 45 deg at the stop distance: along the wall the stick is not limited. The ring knows the wall direction to 5 deg
 	setFree();
 	addWall(45.f, 0.4f);
-	runFor(0.7f, {});
 	EXPECT_NEAR(run(FORWARD).dot(Vector2f(M_SQRT1_2_F, -M_SQRT1_2_F)), M_SQRT1_2_F, 0.07f);
 }
 
@@ -1690,28 +1664,30 @@ TEST_F(CollisionPreventionSpringTest, movesAwayFromOneWallOfATunnel)
 
 TEST_F(CollisionPreventionSpringTest, somethingBehindDoesNotBringTheWallNearer)
 {
-	// The stop distance gets smaller in a passage, but never less than FORMIC_CP_SIDE
+	// The stop distance gets smaller in a passage, but never less than half of the width of the vehicle
 	addWall(0.f, 0.3f);
 	addWall(180.f, 0.15f);
 	EXPECT_NEAR(run(FORWARD)(0), CREEP, 1e-3f);
 }
 
-TEST_F(CollisionPreventionSpringTest, slowWhereNoSensorLooks)
+TEST_F(CollisionPreventionSpringTest, whereNoSensorLooksTheObstaclesBesideCount)
 {
 	int32_t go = 1;
 	param_set(param_handle(px4::params::CP_GO_NO_DATA), &go);
 	_cp.paramsChanged();
-	const float BLIND = 0.3f / VEL_MANUAL;
 
 	for (int i = 20; i <= 52; i++) { _ring.distances[i] = UINT16_MAX; } // 100 to 260 deg
 
-	EXPECT_NEAR(run(-FORWARD)(0), -BLIND, 1e-3f);
-	EXPECT_NEAR(runFor(3.f, -FORWARD)(0), -BLIND, 1e-3f);
-	EXPECT_NEAR(run(FORWARD)(0), 1.f, 1e-3f);
+	EXPECT_NEAR(run(-FORWARD)(0), -1.f, 1e-3f);
 
-	// A post at the edge of the view that the vehicle would touch on its way
+	// A post at the edge of the view: it slides past the post, not toward it
 	addPost(-0.05f, 0.3f);
-	EXPECT_LT(run(Vector2f(-0.5f, 0.866f)).norm(), 0.5f * BLIND);
+	const Vector2f post_dir(cosf(math::radians(100.f)), sinf(math::radians(100.f)));
+	EXPECT_NEAR(run(Vector2f(-0.5f, 0.866f)).dot(post_dir), CREEP, 0.01f);
+
+	// The same post when something else is closer: the vehicle would touch the post on its way
+	addPost(0.f, -0.25f);
+	EXPECT_LT(run(Vector2f(-0.866f, 0.5f)).norm(), 1.1f * CREEP);
 
 	// Without CP_GO_NO_DATA it does not move there
 	go = 0;
@@ -1753,7 +1729,7 @@ TEST_F(CollisionPreventionSpringTest, theHeldPointMovesAwayFromAWall)
 	addWall(90.f, 0.6f);
 	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
 
-	// 0.29 m beside a wall, as in the flight: until it is FORMIC_CP_HOLD away
+	// 0.29 m beside a wall, as in the flight: until it is CP_DIST away
 	setFree();
 	addWall(90.f, 0.29f);
 	EXPECT_NEAR(hold()(1), -0.11f, 0.025f);
@@ -1772,10 +1748,6 @@ TEST_F(CollisionPreventionSpringTest, theHeldPointMovesAwayFromAWall)
 	EXPECT_NEAR(hold()(1), 0.f, 0.02f);
 
 	// Switched off
-	setParam(px4::params::FORMIC_CP_HOLD, 0.f);
-	_cp.paramsChanged();
-	EXPECT_FLOAT_EQ(hold().norm(), 0.f);
-	setParam(px4::params::FORMIC_CP_HOLD, 0.4f);
 	const int32_t off = 0;
 	param_set(param_handle(px4::params::FORMIC_CP_SPRING), &off);
 	_cp.paramsChanged();
