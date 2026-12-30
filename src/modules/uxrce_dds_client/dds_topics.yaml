@@ -217,6 +217,10 @@ subscriptions:
 - topic: /fmu/in/formic_vio_agl
   type: px4_msgs::msg::FormicVioAgl
 
+# the stop distance of the collision prevention, in place of CP_DIST while it arrives (FORMIC_CP_SPRING 1)
+- topic: /fmu/in/formic_cp_dist
+  type: px4_msgs::msg::FormicCpDist
+
 - topic: /fmu/in/vehicle_command
   type: px4_msgs::msg::VehicleCommand
 

@@ -55,6 +55,7 @@
 #include <uORB/SubscriptionMultiArray.hpp>
 #include <uORB/topics/collision_constraints.h>
 #include <uORB/topics/distance_sensor.h>
+#include <uORB/topics/formic_cp_dist.h>
 #include <uORB/topics/mavlink_log.h>
 #include <uORB/topics/obstacle_distance.h>
 #include <uORB/topics/vehicle_attitude.h>
@@ -134,7 +135,7 @@ protected:
 	 * └─┘/     │
 	 *           -1
 	 */
-	matrix::Vector2f _constrainAccelerationSetpoint(const float &setpoint_length);
+	matrix::Vector2f _constrainAccelerationSetpoint(const float &setpoint_length, const matrix::Vector2f &setpoint_vel);
 
 	void _getVelocityCompensationAcceleration(const float vehicle_yaw_angle_rad, const matrix::Vector2f &setpoint_vel,
 			const hrt_abstime now, float &vel_comp_accel, matrix::Vector2f &vel_comp_accel_dir);
@@ -152,6 +153,42 @@ protected:
 	bool _enterData(int map_index, float sensor_range, float sensor_reading);
 
 	bool _checkSetpointDirectionFeasability();
+
+	// The spring (FORMIC_CP_SPRING 1). None of these is called with FORMIC_CP_SPRING 0.
+
+	/** Measures the time since the last run. After a pause (start, other flight mode) the state of the spring starts anew. */
+	void _updateSpringTime(const hrt_abstime now);
+
+	/**
+	 * The stop distance: formic_cp_dist while it arrives, else CP_DIST. A new value moves in with CP_DIST_SLEW_RATE.
+	 * @return distance in meters
+	 */
+	float _getDistanceToKeep(const hrt_abstime now);
+
+	/**
+	 * The speed the vehicle may have toward an obstacle
+	 * @param distance, distance to the obstacle in meters
+	 * @param speed, current speed toward the obstacle
+	 * @return speed between FORMIC_CP_CREEP and MPC_VEL_MANUAL
+	 */
+	float _getSpringSpeed(const float distance, const float speed) const;
+
+	/**
+	 * Less stick takes effect at once, more stick only slowly: after the obstacle was gone for FORMIC_CP_FREE, with FORMIC_CP_RISE.
+	 * @param setpoint, the constrained acceleration setpoint
+	 * @param stick_dir, direction of the stick before collision prevention, world frame
+	 * @param setpoint_length, length of the acceleration setpoint before collision prevention
+	 */
+	matrix::Vector2f _limitRelease(const matrix::Vector2f &setpoint, const matrix::Vector2f &stick_dir,
+				       const float setpoint_length, const hrt_abstime now);
+
+	/**
+	 * Takes away the part of the setpoint across the stick when there is no room for it, as between the frames of a door.
+	 * A single flat wall does not count, so the vehicle still slides along it.
+	 * The side move comes back only slowly, as the speed: close to a door the sensors lose one frame before the other.
+	 */
+	matrix::Vector2f _limitSidewaysToRoom(const matrix::Vector2f &setpoint, const matrix::Vector2f &setpoint_vel,
+					      const hrt_abstime now);
 
 	void _transformSetpoint(const matrix::Vector2f &setpoint);
 
@@ -173,6 +210,17 @@ private:
 
 	float _min_dist_to_keep{};
 
+	float _spring_dt{0.f};			/**< time since the last run in s, 0 after a pause */
+	hrt_abstime _spring_time{0};		/**< time of the last run */
+	float _distance_to_keep{NAN};		/**< stop distance on its way to the wanted one */
+	float _cp_dist_message{NAN};		/**< last valid value of formic_cp_dist */
+	hrt_abstime _cp_dist_message_time{0};	/**< time that value arrived */
+	float _release_part{1.f};		/**< part of the stick that is let through, 0 to 1 */
+	matrix::Vector2f _release_dir{};	/**< direction of the stick when that part was last needed */
+	hrt_abstime _release_time{0};		/**< time that part was last needed */
+	float _side_part{1.f};			/**< part of the side move that is let through, 0 to 1 */
+	hrt_abstime _side_time{0};		/**< time that part was last needed */
+
 	orb_advert_t _mavlink_log_pub{nullptr};	 	/**< Mavlink log uORB handle */
 
 	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};
@@ -185,9 +233,20 @@ private:
 
 	uORB::SubscriptionData<obstacle_distance_s> _sub_obstacle_distance{ORB_ID(obstacle_distance)}; /**< obstacle distances received form a range sensor */
 	uORB::SubscriptionMultiArray<distance_sensor_s> _distance_sensor_subs{ORB_ID::distance_sensor};
+	uORB::Subscription _formic_cp_dist_sub{ORB_ID(formic_cp_dist)};	/**< stop distance changed in flight */
 
 	static constexpr uint64_t RANGE_STREAM_TIMEOUT_US{500_ms};
 	static constexpr uint64_t TIMEOUT_HOLD_US{5_s};
+
+	static constexpr uint64_t CP_DIST_TIMEOUT_US{1_s};	/**< how long one formic_cp_dist counts */
+	static constexpr float CP_DIST_MIN{0.25f};		/**< limits of formic_cp_dist in m */
+	static constexpr float CP_DIST_MAX{2.f};
+	static constexpr float CP_DIST_SLEW_RATE{0.5f};		/**< how fast the stop distance changes in m/s */
+	static constexpr uint64_t SPRING_PAUSE_US{500_ms};	/**< a longer time without a run is a new start */
+	static constexpr uint64_t SIDE_FREE_US{500_ms};		/**< time without the other frame of a door before the side move comes back */
+	static constexpr float STICK_TURN_COS{0.5f};		/**< a turn of the stick by more than 60 deg is a new direction */
+	static constexpr float SIDE_BLEND{0.2f};		/**< room in m over which the side move goes from none to full */
+	static constexpr float SIDE_AHEAD{0.3f};		/**< an obstacle this much farther ahead than the closest one still counts, in m */
 
 	hrt_abstime	_last_timeout_warning{0};
 	hrt_abstime	_time_activated{0};
@@ -201,7 +260,12 @@ private:
 		(ParamFloat<px4::params::MPC_JERK_MAX>) _param_mpc_jerk_max, 	/**< vehicle maximum jerk*/
 		(ParamFloat<px4::params::MPC_ACC_HOR>) _param_mpc_acc_hor, 	/**< vehicle maximum horizontal acceleration*/
 		(ParamFloat<px4::params::MPC_XY_VEL_P_ACC>) _param_mpc_xy_vel_p_acc, /**< p gain from velocity controller*/
-		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual   /**< maximum velocity in manual flight mode*/
+		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual,  /**< maximum velocity in manual flight mode*/
+		(ParamBool<px4::params::FORMIC_CP_SPRING>) _param_formic_cp_spring, /**< 0: collision prevention as in PX4, 1: spring*/
+		(ParamFloat<px4::params::FORMIC_CP_CREEP>) _param_formic_cp_creep, /**< speed at the stop distance and nearer*/
+		(ParamFloat<px4::params::FORMIC_CP_FREE>) _param_formic_cp_free,   /**< time an obstacle must be gone*/
+		(ParamFloat<px4::params::FORMIC_CP_RISE>) _param_formic_cp_rise,   /**< how fast the speed grows after that*/
+		(ParamFloat<px4::params::FORMIC_CP_SIDE>) _param_formic_cp_side    /**< half width the vehicle needs in a door*/
 	)
 
 	/**
