@@ -49,6 +49,10 @@ bool FlightTaskAuto::activate(const trajectory_setpoint_s &last_setpoint)
 	_yaw_setpoint = _yaw;
 	_yawspeed_setpoint = 0.0f;
 
+	// The place to hold without a horizontal target is where the vehicle is now. On the ground the task is
+	// activated in every cycle, so a vehicle that was carried after the command takes off from its new place.
+	_lock_position_xy = _position.xy();
+
 	// Set setpoints equal current state.
 	_velocity_setpoint = _velocity;
 	_position_setpoint = _position;
@@ -699,6 +703,7 @@ bool FlightTaskAuto::_compute_heading_from_2D_vector(float &heading, Vector2f v)
  */
 void FlightTaskAuto::_ekfResetHandlerPositionXY(const matrix::Vector2f &delta_xy)
 {
+	_lock_position_xy += delta_xy; // the held place jumps with the frame
 	_position_smoothing.forceSetPosition({_position(0), _position(1), NAN});
 }
 
