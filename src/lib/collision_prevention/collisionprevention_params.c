@@ -84,3 +84,19 @@ PARAM_DEFINE_FLOAT(CP_GUIDE_ANG, 30.f);
  * @group Multicopter Position Control
  */
 PARAM_DEFINE_INT32(CP_GO_NO_DATA, 0);
+
+/**
+ * Collision prevention: slow down like a spring, creep at the obstacle
+ *
+ * 0: the collision prevention of PX4, unchanged.
+ * 1: in every direction the vehicle is not faster than it can brake before the obstacle there. CP_DIST is the stop distance:
+ *    there and nearer it goes on at 0.1 m/s while the stick is pushed, and it is not pushed back.
+ *    With the stick released it moves away slowly until it is CP_DIST away, between two walls to the middle.
+ *    The message formic_cp_dist can change CP_DIST in flight.
+ *
+ * Only used in Position mode.
+ *
+ * @boolean
+ * @group Multicopter Position Control
+ */
+PARAM_DEFINE_INT32(FORMIC_CP_SPRING, 0);

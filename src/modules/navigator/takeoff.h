@@ -64,6 +64,18 @@ private:
 	} _fw_takeoff_state;
 
 	void set_takeoff_position();
+
+	// Takeoff without a global position (no GPS): MIS_TAKEOFF_ALT up from the present local height, straight
+	// up from where the vehicle stands. FlightTaskAuto reads the altitude of the triplet as local height then.
+	void set_local_takeoff_position();
+	void update_local_takeoff();
+	void publish_local_takeoff(uint8_t type);
+	bool _local_takeoff{false};
+	bool _local_target_reached{false};
+	float _local_takeoff_height{NAN}; // target, up, in the local frame
+	float _local_ref_alt{0.f}; // global altitude of the local frame, 0 without one, as in FlightTaskAuto
+	uint8_t _z_reset_counter{0};
+
 	matrix::Vector2d _loiter_position_lat_lon{static_cast<double>(NAN), static_cast<double>(NAN)};
 	float _loiter_altitude_msl{NAN};
 };

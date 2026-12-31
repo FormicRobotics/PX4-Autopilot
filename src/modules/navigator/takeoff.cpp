@@ -143,6 +143,9 @@ Takeoff::on_active()
 			break;
 		}
 
+	} else if (_local_takeoff) {
+		update_local_takeoff();
+
 	} else { // rotary-wing takeoff
 		struct position_setpoint_triplet_s *rep = _navigator->get_takeoff_triplet();
 
@@ -177,6 +180,16 @@ Takeoff::on_active()
 void
 Takeoff::set_takeoff_position()
 {
+	const vehicle_local_position_s &local_position = *_navigator->get_local_position();
+
+	_local_takeoff = (_navigator->get_vstatus()->vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING)
+			 && !(local_position.xy_global && local_position.z_global);
+
+	if (_local_takeoff) {
+		set_local_takeoff_position();
+		return;
+	}
+
 	struct position_setpoint_triplet_s *rep = _navigator->get_takeoff_triplet();
 
 	float takeoff_altitude_amsl = 0.f;
@@ -237,6 +250,103 @@ Takeoff::set_takeoff_position()
 		// mark this as done
 		memset(rep, 0, sizeof(*rep));
 	}
+
+	_navigator->set_position_setpoint_triplet_updated();
+}
+
+void
+Takeoff::set_local_takeoff_position()
+{
+	const vehicle_local_position_s &local_position = *_navigator->get_local_position();
+
+	// Climb only from the ground and only for a new command: after a failsafe landing, or when the motors are
+	// started again, the mode can be active without one. An old command that was refused does not count.
+	struct position_setpoint_triplet_s *rep = _navigator->get_takeoff_triplet();
+	const bool landed = _navigator->get_land_detected()->landed;
+	const bool climb = landed && rep->current.valid && hrt_elapsed_time(&rep->current.timestamp) < 10_s;
+	memset(rep, 0, sizeof(*rep));
+
+	_navigator->get_mission_result()->finished = false;
+	_navigator->set_mission_result_updated();
+
+	_z_reset_counter = local_position.z_reset_counter;
+	_local_takeoff_height = -local_position.z;
+	_local_target_reached = !climb;
+
+	if (climb) {
+		// The altitude of the command is not used: without a global altitude the ground station makes it from
+		// the barometer, which has nothing to do with the local height.
+		_local_takeoff_height += _navigator->get_param_mis_takeoff_alt();
+		publish_local_takeoff(position_setpoint_s::SETPOINT_TYPE_TAKEOFF);
+		mavlink_log_info(_navigator->get_mavlink_log_pub(), "Takeoff without GPS: %.1f m up\t",
+				 (double)_navigator->get_param_mis_takeoff_alt());
+		events::send<float>(events::ID("navigator_takeoff_local"), {events::Log::Info, events::LogInternal::Info},
+				    "Takeoff without GPS: {1:.2m} up", _navigator->get_param_mis_takeoff_alt());
+
+	} else {
+		// On the ground keep the motors idle, in the air hold this height
+		publish_local_takeoff(landed ? position_setpoint_s::SETPOINT_TYPE_IDLE : position_setpoint_s::SETPOINT_TYPE_LOITER);
+	}
+}
+
+void
+Takeoff::update_local_takeoff()
+{
+	const vehicle_local_position_s &local_position = *_navigator->get_local_position();
+	struct position_setpoint_triplet_s *rep = _navigator->get_takeoff_triplet();
+	const bool landed = _navigator->get_land_detected()->landed;
+
+	if (rep->current.valid) {
+		if (landed) {
+			set_takeoff_position();
+			return;
+		}
+
+		rep->current.valid = false; // in the air a second command changes nothing
+	}
+
+	const uint8_t frame_jumps = local_position.z_reset_counter - _z_reset_counter;
+	const float ref_alt = local_position.z_global ? local_position.ref_alt : 0.f;
+
+	if (frame_jumps > 0 || fabsf(ref_alt - _local_ref_alt) > FLT_EPSILON) {
+		// The local frame jumped or got a global altitude: the target goes with it. Only the last jump is
+		// known, after more than one the vehicle stays where it is.
+		if (frame_jumps == 1) {
+			_local_takeoff_height -= local_position.delta_z;
+
+		} else if (frame_jumps > 1) {
+			_local_takeoff_height = -local_position.z;
+		}
+
+		_z_reset_counter = local_position.z_reset_counter;
+		publish_local_takeoff(_navigator->get_position_setpoint_triplet()->current.type);
+	}
+
+	if (!_local_target_reached && !landed && fabsf(_local_takeoff_height + local_position.z) < 0.1f) {
+		// Hold here. The mode is not reported as finished: commander would then change to Hold mode, which
+		// needs a global position, and go into failsafe. The pilot takes over with the sticks or lands.
+		_local_target_reached = true;
+		publish_local_takeoff(position_setpoint_s::SETPOINT_TYPE_LOITER);
+	}
+}
+
+void
+Takeoff::publish_local_takeoff(uint8_t type)
+{
+	const vehicle_local_position_s &local_position = *_navigator->get_local_position();
+	_local_ref_alt = local_position.z_global ? local_position.ref_alt : 0.f;
+	set_takeoff_item(&_mission_item, _local_takeoff_height + _local_ref_alt);
+
+	struct position_setpoint_triplet_s *pos_sp_triplet = _navigator->get_position_setpoint_triplet();
+	mission_item_to_position_setpoint(_mission_item, &pos_sp_triplet->current);
+	pos_sp_triplet->current.type = type;
+
+	// FlightTaskAuto holds the place where the vehicle stands
+	pos_sp_triplet->current.lat = static_cast<double>(NAN);
+	pos_sp_triplet->current.lon = static_cast<double>(NAN);
+	pos_sp_triplet->current.yaw = NAN;
+	pos_sp_triplet->previous.valid = false;
+	pos_sp_triplet->next.valid = false;
 
 	_navigator->set_position_setpoint_triplet_updated();
 }

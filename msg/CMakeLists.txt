@@ -280,6 +280,7 @@ set(msg_files
 	TotalArmTime.msg
 	FormicBatchEnable.msg
 	FormicControlState.msg
+	FormicCpDist.msg
 	FormicEkfVelReset.msg
 	FormicImuBatch.msg
 	FormicPosReq.msg

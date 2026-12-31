@@ -55,6 +55,7 @@
 #include <uORB/SubscriptionMultiArray.hpp>
 #include <uORB/topics/collision_constraints.h>
 #include <uORB/topics/distance_sensor.h>
+#include <uORB/topics/formic_cp_dist.h>
 #include <uORB/topics/mavlink_log.h>
 #include <uORB/topics/obstacle_distance.h>
 #include <uORB/topics/vehicle_attitude.h>
@@ -79,6 +80,15 @@ public:
 	 * @param setpoint_vel current velocity setpoint as information to be able to stop in time, does not get changed
 	 */
 	void modifySetpoint(matrix::Vector2f &setpoint_accel, const matrix::Vector2f &setpoint_vel);
+
+	/**
+	 * How to move the point the vehicle holds while the stick is released, so that it is not beside an obstacle.
+	 * It moves until it is the stop distance away, between two obstacles to the middle. Only with FORMIC_CP_SPRING 1.
+	 * @param hold_offset, held point minus the position of the vehicle, world frame
+	 * @param dt, time since the last call
+	 * @return what to add to the held point, zero when it can stay
+	 */
+	matrix::Vector2f getHoldShift(const matrix::Vector2f &hold_offset, const float dt) const;
 
 	static constexpr int BIN_COUNT =
 		sizeof(obstacle_distance_s::distances) / sizeof(obstacle_distance_s::distances[0]); // 72
@@ -134,7 +144,7 @@ protected:
 	 * └─┘/     │
 	 *           -1
 	 */
-	matrix::Vector2f _constrainAccelerationSetpoint(const float &setpoint_length);
+	matrix::Vector2f _constrainAccelerationSetpoint(const float &setpoint_length, const matrix::Vector2f &setpoint_vel);
 
 	void _getVelocityCompensationAcceleration(const float vehicle_yaw_angle_rad, const matrix::Vector2f &setpoint_vel,
 			const hrt_abstime now, float &vel_comp_accel, matrix::Vector2f &vel_comp_accel_dir);
@@ -152,6 +162,44 @@ protected:
 	bool _enterData(int map_index, float sensor_range, float sensor_reading);
 
 	bool _checkSetpointDirectionFeasability();
+
+	// The spring (FORMIC_CP_SPRING 1): in every direction not faster than the vehicle can brake before the obstacle there.
+	// None of these is called with FORMIC_CP_SPRING 0.
+
+	/**
+	 * The stop distance: formic_cp_dist while it arrives, else CP_DIST. A new value moves in with CP_DIST_SLEW_RATE.
+	 * @return distance in meters
+	 */
+	float _getDistanceToKeep(const hrt_abstime now);
+
+	/**
+	 * The stop distance in the direction of a bin. In a passage it is not more than the middle between the obstacle there
+	 * and the one on the opposite side: else the vehicle at one wall could not move away from it, because the other wall
+	 * is always nearer than the stop distance.
+	 * @param nearest, it never gets less than this, in meters
+	 */
+	float _getStopDistance(const int bin, const float nearest) const;
+
+	/**
+	 * The speed the vehicle may have toward what is seen in a bin: it can still brake before the stop distance
+	 * @param speed, current speed toward it
+	 * @param moved, distance flown toward it since it was measured, in meters
+	 * @return speed between CREEP_SPEED and MPC_VEL_MANUAL
+	 */
+	float _getBinSpeed(const int bin, const float speed, const float moved) const;
+
+	/** The speed the vehicle may have in a direction. Where no sensor looks the obstacles beside the way count. */
+	float _getDirectionSpeed(const matrix::Vector2f &direction, const matrix::Vector2f &setpoint_vel) const;
+
+	/**
+	 * Takes away the part of the setpoint across the stick when there is no room for it, as between the frames of a door.
+	 * A single flat wall does not count, so the vehicle still slides along it.
+	 */
+	matrix::Vector2f _limitSidewaysToRoom(const matrix::Vector2f &setpoint, const matrix::Vector2f &setpoint_vel) const;
+
+	int _getBin(const matrix::Vector2f &direction) const;		/**< bin of a direction in the world frame */
+	matrix::Vector2f _getBinDirection(const int bin) const;		/**< direction of a bin in the world frame */
+	bool _isObstacle(const int bin) const;				/**< something is seen there, not free and not without data */
 
 	void _transformSetpoint(const matrix::Vector2f &setpoint);
 
@@ -173,6 +221,11 @@ private:
 
 	float _min_dist_to_keep{};
 
+	float _distance_to_keep{NAN};		/**< stop distance on its way to the wanted one */
+	hrt_abstime _distance_to_keep_time{0};	/**< time of its last step */
+	float _cp_dist_message{NAN};		/**< last valid value of formic_cp_dist */
+	hrt_abstime _cp_dist_message_time{0};	/**< time that value arrived */
+
 	orb_advert_t _mavlink_log_pub{nullptr};	 	/**< Mavlink log uORB handle */
 
 	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};
@@ -185,9 +238,25 @@ private:
 
 	uORB::SubscriptionData<obstacle_distance_s> _sub_obstacle_distance{ORB_ID(obstacle_distance)}; /**< obstacle distances received form a range sensor */
 	uORB::SubscriptionMultiArray<distance_sensor_s> _distance_sensor_subs{ORB_ID::distance_sensor};
+	uORB::Subscription _formic_cp_dist_sub{ORB_ID(formic_cp_dist)};	/**< stop distance changed in flight */
 
 	static constexpr uint64_t RANGE_STREAM_TIMEOUT_US{500_ms};
 	static constexpr uint64_t TIMEOUT_HOLD_US{5_s};
+
+	static constexpr float CREEP_SPEED{0.1f};		/**< speed at the stop distance and nearer, at full stick, in m/s */
+	static constexpr float HALF_WIDTH{0.3f};		/**< half of the width the vehicle needs in a door, in m */
+	static constexpr float SIDE_BLEND{0.2f};		/**< room in m over which the side move goes from none to full */
+	static constexpr float SIDE_AHEAD{0.3f};		/**< an obstacle this much farther ahead than the closest one still counts, in m */
+	static constexpr int OPPOSITE_BINS{2};			/**< the opposite side is this many bins wide to each side */
+	static constexpr float BLIND_CONE_COS{0.5f};		/**< beside a blind direction the obstacles up to 60 deg away can count */
+	static constexpr float HOLD_TOLERANCE{0.02f};		/**< the held point stays when it is this near to the wanted place, in m */
+	static constexpr float HOLD_SHIFT_SPEED{0.2f};		/**< how fast the held point moves in m/s */
+
+	static constexpr uint64_t CP_DIST_TIMEOUT_US{1_s};	/**< how long one formic_cp_dist counts */
+	static constexpr float CP_DIST_MIN{0.25f};		/**< limits of formic_cp_dist in m */
+	static constexpr float CP_DIST_MAX{2.f};
+	static constexpr float CP_DIST_SLEW_RATE{0.5f};		/**< how fast the stop distance changes in m/s */
+	static constexpr uint64_t CP_DIST_PAUSE_US{500_ms};	/**< after a longer time without a run the new value counts at once */
 
 	hrt_abstime	_last_timeout_warning{0};
 	hrt_abstime	_time_activated{0};
@@ -201,7 +270,8 @@ private:
 		(ParamFloat<px4::params::MPC_JERK_MAX>) _param_mpc_jerk_max, 	/**< vehicle maximum jerk*/
 		(ParamFloat<px4::params::MPC_ACC_HOR>) _param_mpc_acc_hor, 	/**< vehicle maximum horizontal acceleration*/
 		(ParamFloat<px4::params::MPC_XY_VEL_P_ACC>) _param_mpc_xy_vel_p_acc, /**< p gain from velocity controller*/
-		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual   /**< maximum velocity in manual flight mode*/
+		(ParamFloat<px4::params::MPC_VEL_MANUAL>) _param_mpc_vel_manual,  /**< maximum velocity in manual flight mode*/
+		(ParamBool<px4::params::FORMIC_CP_SPRING>) _param_formic_cp_spring /**< 0: collision prevention as in PX4, 1: spring*/
 	)
 
 	/**
