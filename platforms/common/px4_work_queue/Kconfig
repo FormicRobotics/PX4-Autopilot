@@ -126,7 +126,7 @@ endmenu # I2C Bus Work Queues
 
 config WQ_NAV_AND_CONTROLLERS_STACKSIZE
 	int "Stack size for nav_and_controllers"
-	default 2240
+	default 3040
 	range 1000 10000
 	help
 	  Sets the stack size for the nav_and_controllers work queue.
